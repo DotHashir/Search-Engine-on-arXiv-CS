@@ -12,7 +12,7 @@ An advanced search engine built over a curated Computer Science (`cs.*`) subset 
 
 ## Current Project State
 
-The repository currently contains the project proposal, requirements, curated 75,000-paper arXiv Computer Science dataset subset, binary document index, LaTeX-aware text tokenizer, and corpus lexicon:
+The repository currently contains the project proposal, requirements, curated 75,000-paper arXiv Computer Science dataset subset, binary document index, LaTeX-aware text tokenizer, corpus lexicon, and binary forward index:
 
 ```text
 .
@@ -26,19 +26,21 @@ The repository currently contains the project proposal, requirements, curated 75
 ├── index/                         # Generated index & metadata files (gitignored)
 ├── src/
 │   ├── doc_index.py               # Fixed-width binary DocumentIndex (doc_index.bin + doc_info.jsonl)
+│   ├── forward_index.py           # Binary ForwardIndex (forward_index.bin + forward_offsets.bin)
 │   ├── lexicon.py                 # Thread-safe Lexicon mapping unique terms to word_ids with df/cf stats
 │   └── tokenizer.py               # LaTeX/Unicode-aware CS paper & query tokenizer
 ├── .gitignore
 └── README.md
 ```
 
-### Building the Document Index & Lexicon
+### Building the Document Index, Lexicon & Forward Index
 
-Run the document indexer and lexicon builder on the 1,000-paper sample dataset (generates `doc_index.bin`, `doc_info.jsonl`, `arxiv_id_map.json`, and `lexicon.jsonl` inside `index/`):
+Run the document indexer, lexicon builder, and forward index builder on the 1,000-paper sample dataset (generates `doc_index.bin`, `doc_info.jsonl`, `arxiv_id_map.json`, `lexicon.jsonl`, `forward_index.bin`, and `forward_offsets.bin` inside `index/`):
 
 ```bash
 python3 src/doc_index.py
 python3 src/lexicon.py
+python3 src/forward_index.py
 ```
 
 ### Extracting the Full Dataset After Cloning
