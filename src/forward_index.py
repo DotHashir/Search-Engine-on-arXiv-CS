@@ -38,9 +38,8 @@ class ForwardIndex:
             self.num_docs = os.path.getsize(self.offset_path) // OFFSET_SIZE
 
     @staticmethod
-    def _encode_tokens(doc_id: int, tokens: List[Token], lexicon: Lexicon, strict: bool = True) -> bytes:
-        # Groups a document's tokens by word_id and packs them into binary bytes.
-        # word_id -> {"tf": int, "title_tf": int, "author_tf": int, "positions": List[int]}
+    def _pack_document(doc_id: int, tokens: List[Token], lexicon: Lexicon, strict: bool = True) -> Tuple[bytes, List[Tuple[int, int, int, int, bytes]]]:
+        # Groups a document's tokens by word_id and returns (packed_doc_bytes, forward_terms_for_inverted_index).
         grouped: Dict[int, Dict[str, Any]] = {}
         valid_token_count = 0
 
@@ -54,10 +53,8 @@ class ForwardIndex:
             valid_token_count += 1
             entry = grouped.get(word_id)
             if entry is None:
-                entry = {"tf": 0, "title_tf": 0, "author_tf": 0, "positions": []}
+                entry = {"abstract_tf": 0, "title_tf": 0, "author_tf": 0, "positions": []}
                 grouped[word_id] = entry
-
-            entry["tf"] = min(65535, entry["tf"] + 1)
 
             # Accumulate per-field term frequencies from token attributes
             field = getattr(tok, "field")
@@ -65,6 +62,8 @@ class ForwardIndex:
                 entry["title_tf"] = min(255, entry["title_tf"] + 1)
             elif field == "authors":
                 entry["author_tf"] = min(255, entry["author_tf"] + 1)
+            else:
+                entry["abstract_tf"] = min(65535, entry["abstract_tf"] + 1)
 
             if tok.position <= 65535 and len(entry["positions"]) < 65535:
                 entry["positions"].append(tok.position)
@@ -75,15 +74,25 @@ class ForwardIndex:
         doc_len = min(65535, valid_token_count)
 
         chunks = [struct.pack(DOC_HEADER_FORMAT, doc_id, num_terms, doc_len)]
+        forward_terms: List[Tuple[int, int, int, int, bytes]] = []
         for word_id in sorted_word_ids:
             entry = grouped[word_id]
             positions = entry["positions"]
             num_pos = len(positions)
-            chunks.append(struct.pack(TERM_HEADER_FORMAT, word_id, entry["tf"], entry["title_tf"], entry["author_tf"], num_pos))
-            if num_pos > 0:
-                chunks.append(struct.pack(f"<{num_pos}H", *positions)) # The * unpacks the positions so that each element is passed as a separate argument
+            tf = min(65535, entry["title_tf"] + entry["author_tf"] + entry["abstract_tf"])
+            chunks.append(struct.pack(TERM_HEADER_FORMAT, word_id, tf, entry["title_tf"], entry["author_tf"], num_pos))
+            pos_bytes = struct.pack(f"<{num_pos}H", *positions) if num_pos > 0 else b"" # The * unpacks the positions so that each element is passed as a separate argument
+            if pos_bytes:
+                chunks.append(pos_bytes)
+            forward_terms.append((word_id, tf, entry["title_tf"], entry["author_tf"], pos_bytes))
 
-        return b"".join(chunks) # Converts chunks into a bytes object without any separation
+        return b"".join(chunks), forward_terms # Converts chunks into a bytes object without any separation
+
+    @staticmethod
+    def _encode_tokens(doc_id: int, tokens: List[Token], lexicon: Lexicon, strict: bool = True) -> bytes:
+        # Groups a document's tokens by word_id and packs them into binary bytes.
+        packed, _ = ForwardIndex._pack_document(doc_id, tokens, lexicon, strict=strict)
+        return packed
 
     def build_from_doc_info(self, doc_info_path: str, lexicon: Lexicon, include_authors: bool = True) -> int:
         # Streams index/doc_info.jsonl and builds forward_index.bin + forward_offsets.bin
@@ -118,13 +127,13 @@ class ForwardIndex:
             self.num_docs = doc_count
             return self.num_docs
 
-    def add_document(self, doc_id: int, tokens: List[Token], lexicon: Lexicon) -> None:
-        # Appends a single newly indexed document in O(1) without blocking readers.
+    def add_document(self, doc_id: int, tokens: List[Token], lexicon: Lexicon) -> List[Tuple[int, int, int, int, bytes]]:
+        # Appends a single newly indexed document in O(1) without blocking readers, returning grouped terms for InvertedIndex.
         with self._lock:
             if doc_id != self.num_docs:
                 raise ValueError(f"Expected next sequential doc_id {self.num_docs}, got {doc_id}")
 
-            packed = self._encode_tokens(doc_id, tokens, lexicon)
+            packed, forward_terms = self._pack_document(doc_id, tokens, lexicon)
             with open(self.bin_path, "ab") as bin_f, \
                  open(self.offset_path, "ab") as off_f:
                 bin_f.seek(0, os.SEEK_END)
@@ -133,19 +142,24 @@ class ForwardIndex:
                 off_f.write(struct.pack(OFFSET_FORMAT, offset, len(packed)))
 
             self.num_docs += 1
+            return forward_terms
 
-    def add_documents(self, docs_tokens: List[Tuple[int, List[Token]]], lexicon: Lexicon) -> int:
+    def add_documents(self, docs_tokens: List[Tuple[int, List[Token]]], lexicon: Lexicon, return_terms: bool = False):
         # Appends a batch of newly indexed documents in a single file open without blocking readers.
         if not docs_tokens:
-            return 0
+            return [] if return_terms else 0
 
         with self._lock:
             expected_id = self.num_docs
             encoded_batch: List[bytes] = []
+            docs_forward_terms: List[Tuple[int, List[Tuple[int, int, int, int, bytes]]]] = []
             for doc_id, tokens in docs_tokens:
                 if doc_id != expected_id:
                     raise ValueError(f"Expected next sequential doc_id {expected_id}, got {doc_id}")
-                encoded_batch.append(self._encode_tokens(doc_id, tokens, lexicon))
+                packed, forward_terms = self._pack_document(doc_id, tokens, lexicon)
+                encoded_batch.append(packed)
+                if return_terms:
+                    docs_forward_terms.append((doc_id, forward_terms))
                 expected_id += 1
 
             with open(self.bin_path, "ab") as bin_f, \
@@ -158,7 +172,7 @@ class ForwardIndex:
                     offset += len(packed)
 
             self.num_docs = expected_id
-            return len(encoded_batch)
+            return docs_forward_terms if return_terms else len(encoded_batch)
 
     def get_document_hits(self, doc_id: int) -> Dict[str, Any]:
         # Unpacks the forward index entry for a single doc_id in O(1) disk seeks.
