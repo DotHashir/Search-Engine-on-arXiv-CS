@@ -60,7 +60,7 @@ TOKEN_RE = re.compile(r"[a-z0-9]+")
 class Token(NamedTuple):
     word: str
     position: int
-    is_title: bool
+    field: str
 
 def clean_text(text: str) -> str:
     # Folds Unicode accents to ASCII, unwraps LaTeX accents, strips LaTeX commands, and lowercases.
@@ -107,25 +107,25 @@ def tokenize(text: str, remove_stopwords: bool = False) -> List[str]:
 
 def tokenize_document(title: str, abstract: str, authors: str = "") -> List[Token]:
     """
-    Tokenizes a paper's title, abstract, and optional authors into a single ordered stream of Token(word, position, is_title) entries.
+    Tokenizes a paper's title, abstract, and optional authors into a single ordered stream of Token(word, position, field) entries.
 
-    Title tokens occupy positions 0..(T-1) with is_title=True.
-    Abstract (and optional author) tokens continue from T onward with is_title=False.
+    Title tokens occupy positions 0..(T-1).
+    Abstract (and optional author) tokens continue from T onward.
     """
     tokens: List[Token] = []
     pos = 0
 
     for word in tokenize(title):
-        tokens.append(Token(word=word, position=pos, is_title=True))
+        tokens.append(Token(word=word, position=pos, field="title"))
         pos += 1
 
     for word in tokenize(abstract):
-        tokens.append(Token(word=word, position=pos, is_title=False))
+        tokens.append(Token(word=word, position=pos, field="abstract"))
         pos += 1
 
     if authors:
         for word in tokenize(authors):
-            tokens.append(Token(word=word, position=pos, is_title=False))
+            tokens.append(Token(word=word, position=pos, field="authors"))
             pos += 1
 
     return tokens
@@ -141,8 +141,7 @@ if __name__ == "__main__":
     doc_tokens = tokenize_document(sample_title, sample_abstract)
     print(f"Total tokens: {len(doc_tokens)}")
     for t in doc_tokens[:12]:
-        field = "TITLE" if t.is_title else "ABSTRACT"
-        print(f"  pos={t.position:<2} [{field:<8}] {t.word}")
+        print(f"  pos={t.position:<2} [{t.field:<8}] {t.word}")
 
     accent_test = (
         r'Schr\"odinger Schrödinger R\'enyi Fr\'echet B\"uchi Poincaré '
