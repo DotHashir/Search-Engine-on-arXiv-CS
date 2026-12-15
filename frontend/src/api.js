@@ -25,3 +25,7 @@ export function searchPapers({ q, page = 1, pageSize = 10, semantic = false, sig
 export function getHealth() {
   return request("/api/health");
 }
+
+export function autocomplete(prefix, signal) {
+  return request(`/api/autocomplete?${new URLSearchParams({ prefix })}`, { signal });
+}
