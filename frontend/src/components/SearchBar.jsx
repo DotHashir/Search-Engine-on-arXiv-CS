@@ -105,7 +105,7 @@ export default function SearchBar({ value, onChange, onSubmit, loading, compact 
         type="text"
         value={value}
         onChange={(e) => { onChange(e.target.value); setOpen(true); }}
-        onFocus={() => setOpen(true)}
+        onFocus={() => suggestions.length && value && setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 120)}
         onKeyDown={onKeyDown}
         placeholder="Search 75,000 CS papers… e.g. graph neural networks"

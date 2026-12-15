@@ -32,3 +32,26 @@ export function getHealth() {
 export function autocomplete(prefix, signal) {
   return request(`/api/autocomplete?${new URLSearchParams({ prefix })}`, { signal });
 }
+
+export function getDocument(docId) {
+  return request(`/api/document/${docId}`);
+}
+
+// Uploads a .json/.jsonl or .txt file; the backend indexes it in the background and returns a job_id.
+export function uploadFile(kind, file) {
+  const form = new FormData();
+  form.append("file", file);
+  return request(`/api/add/${kind}`, { method: "POST", body: form });
+}
+
+export function addManual(doc) {
+  return request("/api/add/manual", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(doc),
+  });
+}
+
+export function getJobStatus(jobId) {
+  return request(`/api/add/status/${jobId}`);
+}

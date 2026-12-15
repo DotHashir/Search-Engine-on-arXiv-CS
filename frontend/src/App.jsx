@@ -4,7 +4,8 @@ import ResultCard from "./components/ResultCard.jsx";
 import Skeleton from "./components/Skeleton.jsx";
 import Pagination from "./components/Pagination.jsx";
 import Filters from "./components/Filters.jsx";
-import { searchPapers } from "./api.js";
+import AddDocument from "./components/AddDocument.jsx";
+import { getHealth, searchPapers } from "./api.js";
 
 const EXAMPLES = ["graph neural networks", "reinforcement learning robot", "quantum error correction", "federated learning privacy"];
 const PAGE_SIZE = 10;
@@ -14,6 +15,7 @@ const DEFAULT_FILTERS = { semantic: false, category: "", yearFrom: "", yearTo: "
 function readUrl() {
   const p = new URLSearchParams(window.location.search);
   return {
+    view: p.get("view") === "add" ? "add" : "search",
     q: p.get("q") || "",
     page: Math.max(1, parseInt(p.get("page") || "1", 10) || 1),
     filters: {
@@ -44,7 +46,12 @@ export default function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [view, setView] = useState(initial.view);
+  const [health, setHealth] = useState(null);
   const abortRef = useRef(null);
+
+  const refreshHealth = () => getHealth().then(setHealth).catch(() => setHealth(null));
+  useEffect(() => { refreshHealth(); }, [view]);
 
   const runSearch = async (q, page = 1, f = filters, pushUrl = true) => {
     if (!q) return;
@@ -52,6 +59,7 @@ export default function App() {
     const controller = new AbortController();
     abortRef.current = controller;
     setQuery(q);
+    setView("search");
     setLoading(true);
     setError("");
     if (pushUrl) writeUrl(q, page, f);
@@ -74,6 +82,7 @@ export default function App() {
     if (initial.q) runSearch(initial.q, initial.page, filters, false);
     const onPop = () => {
       const s = readUrl();
+      setView(s.view);
       setFilters({ ...DEFAULT_FILTERS, ...s.filters });
       if (s.q) runSearch(s.q, s.page, s.filters, false);
       else { setData(null); setQuery(""); }
@@ -88,12 +97,17 @@ export default function App() {
     if (data) runSearch(data.query, 1, f);
   };
 
+  const openAdd = () => {
+    setView("add");
+    window.history.pushState(null, "", "?view=add");
+  };
+
   const goHome = () => {
-    setData(null); setQuery(""); setError("");
+    setView("search"); setData(null); setQuery(""); setError("");
     window.history.pushState(null, "", window.location.pathname);
   };
 
-  const hasSearched = data !== null || loading || error;
+  const hasSearched = view === "add" || data !== null || loading || error;
   const maxScore = data?.results?.[0]?.score || 0;
 
   return (
@@ -113,9 +127,16 @@ export default function App() {
               Find the paper you need<br />
               <span className="gradient-text">in milliseconds.</span>
             </h1>
-            <p className="hero__sub">75,000 Computer Science papers · 40 categories · 2010–2025</p>
+            <p className="hero__sub">
+              {health ? health.documents.toLocaleString() : "75,000"} Computer Science papers ·{" "}
+              {health ? `${health.words.toLocaleString()} indexed words` : "40 categories"} · 2010–2025
+              {health && <span className={`status-dot ${health.semantic ? "status-dot--on" : ""}`} title={health.semantic ? "Semantic search ready" : "Semantic search off"} />}
+            </p>
           </>
         )}
+        <button className={`nav-btn ${view === "add" ? "nav-btn--active" : ""}`} onClick={view === "add" ? goHome : openAdd}>
+          {view === "add" ? "← Back to search" : "＋ Add papers"}
+        </button>
         <SearchBar value={query} onChange={setQuery} onSubmit={(q) => runSearch(q, 1)} loading={loading} compact={hasSearched} />
         {!hasSearched && (
           <div className="examples">
@@ -126,7 +147,9 @@ export default function App() {
         )}
       </header>
 
-      {hasSearched && (
+      {view === "add" && <AddDocument onSearch={(q) => runSearch(q, 1)} />}
+
+      {view === "search" && hasSearched && (
         <main className="results">
           <Filters filters={filters} onChange={changeFilters} />
           {error && <div className="alert">⚠️ {error}. Is the backend running on port 8000?</div>}
