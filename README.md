@@ -1,40 +1,157 @@
-# Search Engine on arXiv Computer Science Papers
+# The arXiv CS Library — Search Engine
 
-An advanced search engine built over a curated Computer Science (`cs.*`) subset of the arXiv research paper dataset, developed as the semester project for **CS-250: Data Structures and Algorithms** at NUST (SEECS).
+A search engine over **75,000 arXiv Computer Science papers**, built from scratch with custom data structures (document index, lexicon, forward index, inverted index and barrels) and **no database**. It ranks with BM25F plus phrase-proximity and metadata signals, can expand queries semantically with GloVe word vectors, suggests completions from a Trie in well under a millisecond, and lets users add new papers that are searchable immediately. It is the semester project for **CS-250: Data Structures and Algorithms** at NUST (SEECS).
 
-## Team Members (BESE-2025)
+**Live demo:** (link coming soon)
 
-| Name | CMS ID |
+## Features
+
+- **BM25F ranking** with title and author weighting
+- **Multi-word search** with coverage and proximity ranking (words need not be adjacent)
+- **Metadata ranking:** recency, published status (DOI / journal reference), revisions, category match
+- **Semantic search:** GloVe-based query expansion (the "Related concepts" toggle)
+- **Trie autocomplete** (< 1 ms per suggestion)
+- **Dynamic document addition:** JSON / JSONL / text upload and manual entry, non-blocking, searchable immediately
+- **Year and category filters**, pagination, query-term highlighting
+- **Frontend:** category bookshelf, paper thumbnails, full paper-page viewer (arXiv-style), copy citation / BibTeX, live preview when contributing a paper
+
+## Architecture
+
+```text
+data/arxiv_cs_subset.jsonl(.gz)
+        │
+        ▼
+  doc_index  ──►  lexicon  ──►  forward index  ──►  inverted index  ──►  barrels
+ (doc_index.py)  (lexicon.py)  (forward_index.py)   (inverted_index.py)   (barrels.py)
+        │            │               │                                        │
+        └────────────┴───────┬───────┴────────────────────────────────────────┘
+                             ▼
+        ┌─────────────────────────────────────────────────────────────┐
+        │ search.py       BM25F + coverage + proximity + metadata     │
+        │ semantic.py     GloVe query expansion (index/embeddings.npy)│
+        │ autocomplete.py Trie of lexicon words, top 5 per node       │
+        │ ingest.py       background worker that adds new documents   │
+        └─────────────────────────────────────────────────────────────┘
+                             ▼
+              api/main.py  (FastAPI, one shared set of indexes)
+                             ▼
+              frontend/    (React + Vite, talks to /api/*)
+```
+
+`src/semantic.py` and `scripts/benchmark.py` arrive in Hashir's next commits. Until `src/semantic.py` exists, the engine runs without query expansion (`/api/health` reports `"semantic": false`) and `build_all.py` skips the embeddings step.
+
+## Quick Start
+
+Windows PowerShell commands (Python 3.10+ and Node.js 18+ required):
+
+```powershell
+pip install -r requirements.txt
+
+python scripts/build_all.py            # 1,000-paper sample, builds everything into index/
+python scripts/build_all.py --full     # all 75,000 papers (plug the laptop in)
+
+uvicorn api.main:app --port 8000
+
+cd frontend; npm install; npm run dev  # then open http://localhost:5173
+```
+
+`build_all.py` runs the five builders in order (doc index, lexicon, forward index, inverted index, barrels), checks the barrels against the inverted index, and prints time and peak RAM per step plus a summary against the 2 GB limit. Other flags: `--index-dir PATH`, `--clean` (delete the index folder first, asks for confirmation unless `--yes`), `--glove PATH`.
+
+**Optional semantic search:** download `glove.6B.zip` from [Stanford NLP](https://nlp.stanford.edu/projects/glove/), put `glove.6B.100d.txt` in `data/glove/`, then rebuild (`python scripts/build_all.py`). The embeddings step runs automatically when both the file and `src/semantic.py` exist.
+
+The API reads the `INDEX_DIR` environment variable (default `<project>/index`) and must run with a **single worker** (the indexes are shared in memory). If `frontend/dist` exists (`npm run build`), the API also serves it at `/`.
+
+## API Endpoints
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/api/search` | Ranked search. Query params: `q` (required, 1–200 chars), `page`, `page_size` (1–50), `semantic`, `year_from`, `year_to`, `category` |
+| GET | `/api/autocomplete?prefix=` | Up to 5 completions: `{"suggestions": [...], "took_ms": ...}` |
+| GET | `/api/document/{doc_id}` | Full record of one paper (`url` is null for locally added papers) |
+| POST | `/api/add/json` | Upload a `.json` / `.jsonl` file (multipart field `file`, max 20 MB) → `{"job_id"}` |
+| POST | `/api/add/text` | Upload a `.txt` file (first line = title, rest = abstract) → `{"job_id"}` |
+| POST | `/api/add/manual` | JSON body `{title, abstract, authors, categories}` → `{"job_id"}` |
+| GET | `/api/add/status/{job_id}` | Job state: `queued`, `running`, `done` or `failed`, with `doc_ids`, `skipped_duplicates`, `took_ms`, `error` |
+| GET | `/api/health` | `{"status", "documents", "words", "semantic", "barrels"}` |
+
+Validation errors return 400 (or 422 for bad query parameters), unknown ids 404, oversized uploads 413. Interactive documentation is at `/docs` while the server runs.
+
+## Testing
+
+```powershell
+python -m unittest discover tests -v
+```
+
+| File | Covers |
 |------|--------|
-| Hashir Saleem | 549261 |
-| Haroon Ahmed | 553116 |
-| Jawad Iqbal | 572633 |
+| `tests/test_autocomplete.py` | Trie ranking (df, then alphabetical), max 5 results, empty and unknown prefixes, live inserts, normalisation, concurrent readers and a writer, timing |
+| `tests/test_ingest.py` | JSON / JSONL / text / manual ingestion, immediate searchability, autocomplete updates, duplicates, validation errors, async job flow, searches during a batch, merge identity, one-document timing |
 
-## Current Project State
+Both files build their own small synthetic index in a temp folder, so they do not need `index/`.
 
-The repository currently contains the project proposal, requirements, curated 75,000-paper arXiv Computer Science dataset subset, binary document index, LaTeX-aware text tokenizer, corpus lexicon, binary forward index, binary inverted index, and the barrelled inverted index (full + short barrels with an LRU barrel loader and a non-blocking delta merge):
+## Performance
+
+Measurements are produced by `scripts/benchmark.py` and written to `docs/benchmark_results.md` (both arrive in Hashir's next commits). The limits from `docs/requirements.md` are:
+
+| Measure | Limit |
+|---------|-------|
+| Single-word query | < 500 ms |
+| Multi-word (5-word) query | < 1.5 s |
+| Autocomplete | < 100 ms |
+| Add a document (non-blocking) | < 1 minute |
+| RAM (< 100,000 documents, incl. embeddings) | < 2 GB |
+
+## Project Structure
 
 ```text
 .
+├── api/
+│   └── main.py                    # FastAPI backend (single worker), serves frontend/dist if built
 ├── data/
-│   ├── arxiv_cs_sample.jsonl      # 1,000-paper sample for quick testing & Milestone 2 evaluation (~1.9 MB)
+│   ├── arxiv_cs_sample.jsonl      # 1,000-paper sample for quick testing (~1.9 MB)
 │   ├── arxiv_cs_subset.jsonl.gz   # Compressed full 75,000-paper CS subset tracked in Git (~46 MB)
-│   └── arxiv_cs_subset.jsonl      # Uncompressed full 75,000-paper subset (~138 MB, gitignored)
+│   ├── arxiv_cs_subset.jsonl      # Uncompressed full subset (~138 MB, gitignored)
+│   └── glove/                     # Optional: glove.6B.100d.txt for semantic search (not tracked)
 ├── docs/
 │   ├── proposal.md                # Submitted project proposal
-│   └── requirements.md            # Course project specification & grading criteria
+│   ├── requirements.md            # Course project specification & grading criteria
+│   └── benchmark_results.md       # Written by scripts/benchmark.py
+├── frontend/                      # React + Vite app (src/components, api.js, cite.js, styles.css)
 ├── index/                         # Generated index & metadata files (gitignored)
 │   └── barrels/                   # Generated barrel files (see "Barrels" below)
+├── scripts/
+│   ├── build_all.py               # One-command index build with timing and RAM report
+│   └── benchmark.py               # Query / autocomplete / ingestion benchmarks
 ├── src/
+│   ├── autocomplete.py            # AutocompleteTrie: top-5 per node, thread-safe, live inserts
 │   ├── barrels.py                 # BarrelIndex: size-balanced full/short barrels, LRU loading, delta log + merge
 │   ├── doc_index.py               # Fixed-width binary DocumentIndex (doc_index.bin + doc_info.jsonl)
 │   ├── forward_index.py           # Binary ForwardIndex (forward_index.bin + forward_offsets.bin)
+│   ├── ingest.py                  # DocumentIngestor: background worker adding JSON / text / manual documents
 │   ├── inverted_index.py          # Binary InvertedIndex (inverted_index.bin + inverted_offsets.bin + delta log)
 │   ├── lexicon.py                 # Thread-safe Lexicon mapping unique terms to word_ids with df/cf stats
+│   ├── search.py                  # SearchEngine: BM25F, coverage, proximity, metadata ranking, filters
+│   ├── semantic.py                # GloVe query expansion (embeddings.npy)
 │   └── tokenizer.py               # LaTeX/Unicode-aware CS paper & query tokenizer
+├── tests/
+│   ├── test_autocomplete.py
+│   └── test_ingest.py
+├── requirements.txt
 ├── .gitignore
 └── README.md
 ```
+
+## Team Members (BESE-2025)
+
+| Name | CMS ID | Responsibilities |
+|------|--------|------------------|
+| Hashir Saleem | 549261 | Dataset, document index, lexicon, forward / inverted index, barrels, search & ranking, semantic search, benchmarks |
+| Haroon Ahmed | 553116 | Autocomplete Trie, dynamic document ingestion, FastAPI backend, build script, tests, README |
+| Jawad Iqbal | 572633 | React frontend (search UI, autocomplete dropdown, filters, pagination, paper viewer, contribute page) and deployment |
+
+## Component Reference
+
+The sections below document the lower-level indexing components in more detail.
 
 ### Building the Document Index, Lexicon, Forward Index, Inverted Index & Barrels
 
@@ -55,6 +172,8 @@ python3 src/barrels.py
 ```bash
 python3 -m unittest tests.test_barrels -v
 ```
+
+(`tests/test_barrels.py` is not in the repository yet; the test files that exist are listed under **Testing** above.)
 
 The tests build a small synthetic corpus, run it through the real `DocumentIndex -> Lexicon -> ForwardIndex -> InvertedIndex` pipeline, and check barrel partitioning, equality with the inverted index, short barrels, the LRU cache bound, multi-word intersection, dynamic document addition, delta merging, persistence across restarts, and concurrent reads during a merge.
 
