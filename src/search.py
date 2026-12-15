@@ -8,8 +8,10 @@ Query flow
 2. For every query term ONE barrel read (BarrelIndex.get_posting_tuples) returns
    (doc_id, tf, title_tf, author_tf) for all documents containing it.
 3. Each document gets a BM25F-style text score: title and author hits are weighted above abstract hits.
-4. Multi-word queries (words need not be adjacent): the scores of all query words are summed,
-   so documents containing more of the query words rank higher.
+4. Multi-word queries (words need not be adjacent):
+      * coverage: documents containing more of the query words are strongly preferred,
+      * proximity: for the best candidates, the smallest window of positions that contains every
+        matched query word is measured with a k-way sliding window; closer words -> higher score.
 5. Metadata from doc_index.bin re-weights the text score:
       recency (first-version year), publication status (DOI / journal-ref),
       revision count (number of versions) and category match with the query.
@@ -20,10 +22,12 @@ Everything is read from files (no database), and only small per-document numeric
 (~25 bytes/doc, < 2 MB for 75,000 papers) are kept in RAM for scoring.
 """
 
+import heapq
 import math
 import os
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -54,7 +58,12 @@ PUBLISHED_WEIGHT = 0.08     # has DOI or journal-ref: +8%
 REVISION_WEIGHT = 0.04      # actively revised (up to 5 versions): up to +4%
 CATEGORY_WEIGHT = 0.10      # paper's category matches the query topic: +10%
 
+COVERAGE_EXPONENT = 2.0     # score *= (matched_terms / query_terms) ** 2
+PROXIMITY_WEIGHT = 0.6      # exact adjacent phrase: +60%
+PROXIMITY_CANDIDATES = 100  # proximity is computed only for the best N candidates
+
 SNIPPET_WORDS = 40
+CACHE_SIZE = 128
 
 # Same binary layout as doc_index.bin ("<QIIIHHQBBI", 38 bytes, little-endian, no padding)
 DOC_RECORD_DTYPE = np.dtype([
@@ -103,6 +112,30 @@ def _ts_to_year(ts: int) -> Optional[int]:
     return datetime.fromtimestamp(int(ts), tz=timezone.utc).year
 
 
+def min_window(position_lists: List[List[int]]) -> int:
+    """
+    Smallest span (max_pos - min_pos + 1) of positions that contains at least one position from
+    EVERY list. k-way merge with a min-heap: O(P log k) for P positions over k query words.
+    """
+    lists = [sorted(p) for p in position_lists if p]
+    if not lists:
+        return 0
+    if len(lists) == 1:
+        return 1
+    heap = [(lst[0], i, 0) for i, lst in enumerate(lists)]
+    heapq.heapify(heap)
+    current_max = max(lst[0] for lst in lists)
+    best = current_max - heap[0][0] + 1
+    while True:
+        pos, i, j = heapq.heappop(heap)
+        best = min(best, current_max - pos + 1)
+        if j + 1 >= len(lists[i]):
+            return best
+        nxt = lists[i][j + 1]
+        current_max = max(current_max, nxt)
+        heapq.heappush(heap, (nxt, i, j + 1))
+
+
 class SearchEngine:
     """
     Ranked single-word, multi-word (and, when an expander is attached, semantic) search.
@@ -123,6 +156,7 @@ class SearchEngine:
         self.expander = expander  # optional semantic query expander (src/semantic.py)
 
         self._lock = threading.RLock()
+        self._cache: "OrderedDict[tuple, Tuple[np.ndarray, np.ndarray, List[str]]]" = OrderedDict()
         self._num_loaded = 0
         self._load_doc_arrays()
 
@@ -153,6 +187,7 @@ class SearchEngine:
             self.meta_mult = meta_mult
             self.active = active
             self._num_loaded = self.num_docs
+            self._cache.clear()
 
     def _refresh_if_grown(self) -> None:
         # Documents added dynamically append to doc_index.bin; reload the small arrays when it grows.
@@ -184,7 +219,8 @@ class SearchEngine:
 
     # --------------------------------- scoring ---------------------------------- #
     def _rank(self, weighted_terms: Dict[str, float], query_words: Sequence[str],
-) -> Tuple[np.ndarray, np.ndarray]:
+              year_from: Optional[int], year_to: Optional[int],
+              category: Optional[str]) -> Tuple[np.ndarray, np.ndarray]:
         """
         Scores every document that contains at least one query term.
         weighted_terms: word -> weight (1.0 for typed words, < 1.0 for semantic expansions).
@@ -192,6 +228,9 @@ class SearchEngine:
         """
         n = self.num_docs
         scores = np.zeros(n, dtype=np.float32)
+        matched = np.zeros(n, dtype=np.float32)          # how many ORIGINAL query words each doc has
+        original = set(query_words)
+        num_original = max(1, len(original))
         k1, b, avgdl = BM25_K1, BM25_B, self.avg_doc_len
 
         for word, weight in weighted_terms.items():
@@ -211,13 +250,35 @@ class SearchEngine:
             norm = k1 * (1.0 - b + b * self.doc_len[docs] / avgdl)
             idf = self.lexicon.idf(wid, n)
             scores[docs] += weight * idf * (tf_w * (k1 + 1.0)) / (tf_w + norm)
+            if word in original:
+                matched[docs] += 1.0
 
         candidates = np.nonzero(scores > 0)[0]
         if candidates.size == 0:
             return candidates, scores[candidates]
         candidates = candidates[self.active[candidates]]
 
+        # ---- filters ---- #
+        if category:
+            bit = _CAT_BIT.get(category)
+            if bit is None:
+                return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
+            candidates = candidates[(self.cat_mask[candidates] & np.uint64(1 << bit)) != 0]
+        if year_from or year_to:
+            years = np.array([self._doc_year(int(d)) or 0 for d in candidates])
+            keep = np.ones(candidates.size, dtype=bool)
+            if year_from:
+                keep &= years >= year_from
+            if year_to:
+                keep &= years <= year_to
+            candidates = candidates[keep]
+
         cand_scores = scores[candidates]
+
+        # ---- coverage: prefer documents containing more of the query words ---- #
+        if num_original > 1:
+            coverage = np.maximum(matched[candidates], 0.5) / num_original
+            cand_scores = cand_scores * np.power(coverage, COVERAGE_EXPONENT)
 
         # ---- metadata: recency, publication status, revisions, category match ---- #
         cand_scores = cand_scores * self.meta_mult[candidates]
@@ -227,7 +288,34 @@ class SearchEngine:
             cand_scores = cand_scores * (1.0 + CATEGORY_WEIGHT * cat_hit.astype(np.float32))
 
         order = np.argsort(-cand_scores, kind="stable")
-        return candidates[order], cand_scores[order]
+        doc_ids, final = candidates[order], cand_scores[order]
+
+        # ---- proximity: re-rank the best candidates by how close the query words appear ---- #
+        if num_original > 1 and doc_ids.size > 1:
+            doc_ids, final = self._apply_proximity(doc_ids, final, list(original))
+        return doc_ids, final
+
+    def _apply_proximity(self, doc_ids: np.ndarray, scores: np.ndarray,
+                         words: List[str]) -> Tuple[np.ndarray, np.ndarray]:
+        word_ids = {self.lexicon.get_word_id(w) for w in words}
+        word_ids.discard(None)
+        top = min(PROXIMITY_CANDIDATES, doc_ids.size)
+        boosted = scores[:top].copy()
+        for i in range(top):
+            doc = int(doc_ids[i])
+            if doc >= self.forward.num_docs:
+                continue
+            hits = self.forward.get_document_hits(doc)
+            pos_lists = [t["positions"] for t in hits["terms"] if t["word_id"] in word_ids]
+            if len(pos_lists) < 2:
+                continue
+            window = min_window(pos_lists)
+            closeness = len(pos_lists) / max(window, len(pos_lists))  # 1.0 = adjacent words
+            boosted[i] *= 1.0 + PROXIMITY_WEIGHT * closeness
+        scores = scores.copy()
+        scores[:top] = boosted
+        order = np.argsort(-scores, kind="stable")
+        return doc_ids[order], scores[order]
 
     # ------------------------------- result building ------------------------------ #
     def _doc_year(self, doc_id: int) -> Optional[int]:
@@ -271,8 +359,9 @@ class SearchEngine:
         }
 
     # --------------------------------- public API -------------------------------- #
-    def search(self, query: str, page: int = 1, page_size: int = 10,
-               semantic: bool = False) -> Dict[str, Any]:
+    def search(self, query: str, page: int = 1, page_size: int = 10, semantic: bool = False,
+               year_from: Optional[int] = None, year_to: Optional[int] = None,
+               category: Optional[str] = None) -> Dict[str, Any]:
         t0 = time.perf_counter()
         page = max(1, int(page))
         page_size = max(1, min(100, int(page_size)))
@@ -287,10 +376,21 @@ class SearchEngine:
                     weighted[word] = weight
                     expanded.append(word)
 
-        if weighted:
-            doc_ids, scores = self._rank(weighted, known)
+        key = (tuple(sorted(weighted.items())), year_from, year_to, category,
+               self.num_docs, self.barrels.delta_posting_count())
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+        if cached is None:
+            doc_ids, scores = self._rank(weighted, known, year_from, year_to, category) if weighted \
+                else (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32))
+            with self._lock:
+                self._cache[key] = (doc_ids, scores)
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
         else:
-            doc_ids, scores = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
+            doc_ids, scores = cached
 
         start = (page - 1) * page_size
         highlight = known + expanded
