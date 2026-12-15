@@ -17,8 +17,11 @@ async function request(path, options = {}) {
   return res.json();
 }
 
-export function searchPapers({ q, page = 1, pageSize = 10, semantic = false, signal }) {
+export function searchPapers({ q, page = 1, pageSize = 10, semantic = false, yearFrom, yearTo, category, signal }) {
   const params = new URLSearchParams({ q, page, page_size: pageSize, semantic });
+  if (yearFrom) params.set("year_from", yearFrom);
+  if (yearTo) params.set("year_to", yearTo);
+  if (category) params.set("category", category);
   return request(`/api/search?${params}`, { signal });
 }
 
