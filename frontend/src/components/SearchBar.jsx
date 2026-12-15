@@ -108,7 +108,7 @@ export default function SearchBar({ value, onChange, onSubmit, loading, compact 
         onFocus={() => suggestions.length && value && setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 120)}
         onKeyDown={onKeyDown}
-        placeholder="Search 75,000 CS papers… e.g. graph neural networks"
+        placeholder="Search titles, abstracts and authors…"
         aria-label="Search papers"
         aria-autocomplete="list"
         aria-expanded={showDropdown}
@@ -118,8 +118,8 @@ export default function SearchBar({ value, onChange, onSubmit, loading, compact 
         autoFocus
       />
       {!value && <kbd className="searchbar__hint">/</kbd>}
-      <button className="searchbar__btn" type="submit" disabled={loading || !value.trim()}>
-        {loading ? <span className="spinner" aria-label="Searching" /> : "Search"}
+      <button className="btn btn--primary searchbar__btn" type="submit" disabled={loading || !value.trim()}>
+        {loading ? <span className="spinner" aria-label="Searching" /> : <>Search <span className="btn__arrow" aria-hidden="true">→</span></>}
       </button>
 
       {showDropdown && (

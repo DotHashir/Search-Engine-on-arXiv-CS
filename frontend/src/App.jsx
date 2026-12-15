@@ -5,9 +5,13 @@ import Skeleton from "./components/Skeleton.jsx";
 import Pagination from "./components/Pagination.jsx";
 import Filters from "./components/Filters.jsx";
 import AddDocument from "./components/AddDocument.jsx";
+import Shelf from "./components/Shelf.jsx";
+import CountUp from "./components/CountUp.jsx";
+import PaperModal from "./components/PaperModal.jsx";
 import { getHealth, searchPapers } from "./api.js";
 
 const EXAMPLES = ["graph neural networks", "reinforcement learning robot", "quantum error correction", "federated learning privacy"];
+const TOAST_MS = 2600;
 const PAGE_SIZE = 10;
 const DEFAULT_FILTERS = { semantic: false, category: "", yearFrom: "", yearTo: "" };
 
@@ -48,7 +52,16 @@ export default function App() {
   const [error, setError] = useState("");
   const [view, setView] = useState(initial.view);
   const [health, setHealth] = useState(null);
+  const [toast, setToast] = useState("");
+  const [viewing, setViewing] = useState(null); // index of the result open in the paper viewer
   const abortRef = useRef(null);
+  const toastTimer = useRef(null);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(""), TOAST_MS);
+  };
 
   const refreshHealth = () => getHealth().then(setHealth).catch(() => setHealth(null));
   useEffect(() => { refreshHealth(); }, [view]);
@@ -60,6 +73,7 @@ export default function App() {
     abortRef.current = controller;
     setQuery(q);
     setView("search");
+    setViewing(null);
     setLoading(true);
     setError("");
     if (pushUrl) writeUrl(q, page, f);
@@ -92,6 +106,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const browse = (cat) => {
+    const f = { ...filters, category: cat.code };
+    setFilters(f);
+    runSearch(cat.query, 1, f);
+  };
+
   const changeFilters = (f) => {
     setFilters(f);
     if (data) runSearch(data.query, 1, f);
@@ -111,89 +131,137 @@ export default function App() {
   const maxScore = data?.results?.[0]?.score || 0;
 
   return (
-    <div className={`app ${hasSearched ? "app--results" : "app--home"}`}>
-      <div className="aurora" aria-hidden="true">
-        <span /><span /><span />
-      </div>
+    <div className={`app ${hasSearched ? "app--inner" : "app--home"}`}>
+      <div className="paper-grain" aria-hidden="true" />
 
-      <header className="hero">
-        <button className="brand" onClick={goHome}>
-          <span className="brand__logo">⌕</span>
-          <span className="brand__name">arXiv<span>CS</span> Search</span>
+      <header className="masthead">
+        <button className="brand" onClick={goHome} aria-label="Home">
+          <span className="brand__seal">Σ</span>
+          <span className="brand__name">The <em>arXiv</em> CS Library</span>
         </button>
-        {!hasSearched && (
-          <>
-            <h1 className="hero__title">
-              Find the paper you need<br />
-              <span className="gradient-text">in milliseconds.</span>
-            </h1>
-            <p className="hero__sub">
-              {health ? health.documents.toLocaleString() : "75,000"} Computer Science papers ·{" "}
-              {health ? `${health.words.toLocaleString()} indexed words` : "40 categories"} · 2010–2025
-              {health && <span className={`status-dot ${health.semantic ? "status-dot--on" : ""}`} title={health.semantic ? "Semantic search ready" : "Semantic search off"} />}
-            </p>
-          </>
+        {hasSearched && (
+          <SearchBar value={query} onChange={setQuery} onSubmit={(q) => runSearch(q, 1)} loading={loading} compact />
         )}
-        <button className={`nav-btn ${view === "add" ? "nav-btn--active" : ""}`} onClick={view === "add" ? goHome : openAdd}>
-          {view === "add" ? "← Back to search" : "＋ Add papers"}
-        </button>
-        <SearchBar value={query} onChange={setQuery} onSubmit={(q) => runSearch(q, 1)} loading={loading} compact={hasSearched} />
-        {!hasSearched && (
-          <div className="examples">
-            {EXAMPLES.map((ex) => (
-              <button key={ex} className="chip" onClick={() => runSearch(ex, 1)}>{ex}</button>
-            ))}
-          </div>
+        {view === "add" ? (
+          <button className="btn btn--ghost nav-btn" onClick={goHome}>
+            <span className="btn__arrow btn__arrow--back">←</span> Back to search
+          </button>
+        ) : (
+          <button className="btn btn--dark nav-btn" onClick={openAdd}>
+            <span className="nav-btn__plus" aria-hidden="true">+</span> Contribute a paper
+          </button>
         )}
       </header>
+
+      {!hasSearched && (
+        <main className="home">
+          <h1 className="home__title">
+            Seventy-five thousand papers.<br />
+            <em>One quiet search.</em>
+          </h1>
+          <p className="home__lede">
+            An index of Computer Science research from arXiv, built from scratch with our own lexicon,
+            inverted index and barrels. No database, just data structures.
+          </p>
+
+          <SearchBar value={query} onChange={setQuery} onSubmit={(q) => runSearch(q, 1)} loading={loading} />
+
+          <p className="home__try">
+            <span>Try</span>
+            {EXAMPLES.map((ex, i) => (
+              <span key={ex}>
+                <button className="try-link" onClick={() => runSearch(ex, 1)}>{ex}</button>
+                {i < EXAMPLES.length - 1 && <span className="sep">·</span>}
+              </span>
+            ))}
+          </p>
+
+          <dl className="stats">
+            <div><dt>Papers indexed</dt><dd>{health ? <CountUp value={health.documents} /> : "—"}</dd></div>
+            <div><dt>Distinct words</dt><dd>{health ? <CountUp value={health.words} /> : "—"}</dd></div>
+            <div><dt>Barrels</dt><dd>{health ? <CountUp value={health.barrels} duration={900} /> : "—"}</dd></div>
+            <div>
+              <dt>Related concepts</dt>
+              <dd className={health?.semantic ? "stats__on" : "stats__off"}>{health ? (health.semantic ? "On" : "Off") : "—"}</dd>
+            </div>
+          </dl>
+
+          <Shelf onBrowse={browse} />
+        </main>
+      )}
 
       {view === "add" && <AddDocument onSearch={(q) => runSearch(q, 1)} />}
 
       {view === "search" && hasSearched && (
-        <main className="results">
+        <div className="reading-room">
           <Filters filters={filters} onChange={changeFilters} />
-          {error && <div className="alert">⚠️ {error}. Is the backend running on port 8000?</div>}
-          {data && !loading && (
-            <div className="results__stats">
-              <strong>{data.total.toLocaleString()}</strong> results for “{data.query}”
-              <span className="results__time">{data.took_ms} ms</span>
-              {data.total_pages > 1 && <span>page {data.page} of {data.total_pages.toLocaleString()}</span>}
-              {data.unknown_terms?.length > 0 && (
-                <span className="results__unknown">not in index: {data.unknown_terms.join(", ")}</span>
-              )}
-            </div>
-          )}
-          {data?.expanded_terms?.length > 0 && !loading && (
-            <div className="expanded">
-              <span className="expanded__label">✨ Also searched for</span>
-              {data.expanded_terms.map((t) => <span key={t} className="expanded__chip">{t}</span>)}
-            </div>
-          )}
-          {loading && <Skeleton />}
-          {!loading && data?.results?.map((r, i) => (
-            <ResultCard
-              key={r.doc_id}
-              result={r}
-              rank={(data.page - 1) * data.page_size + i + 1}
-              maxScore={maxScore}
-              index={i}
-              terms={data.terms || []}
-              expanded={data.expanded_terms || []}
-            />
-          ))}
-          {!loading && data && data.total === 0 && (
-            <div className="empty">
-              <div className="empty__icon">🔭</div>
-              <p>No papers matched. Try fewer words, turn on ✨ Semantic, or clear the filters.</p>
-            </div>
-          )}
-          {!loading && data && (
-            <Pagination page={data.page} totalPages={data.total_pages} onChange={(p) => runSearch(data.query, p)} />
-          )}
-        </main>
+          <main className="results">
+            {error && <div className="notice notice--error">The catalogue could not be reached: {error}. Is the backend running on port 8000?</div>}
+            {data && !loading && (
+              <div className="results__head">
+                <p className="results__count">
+                  <strong>{data.total.toLocaleString()}</strong> {data.total === 1 ? "paper" : "papers"} for <em>“{data.query}”</em>
+                </p>
+                <p className="results__meta">
+                  found in <span className="mono">{data.took_ms} ms</span>
+                  {data.total_pages > 1 && <> · page {data.page} of {data.total_pages.toLocaleString()}</>}
+                </p>
+              </div>
+            )}
+            {data?.unknown_terms?.length > 0 && !loading && (
+              <p className="notice">Not in the index: <em>{data.unknown_terms.join(", ")}</em></p>
+            )}
+            {data?.expanded_terms?.length > 0 && !loading && (
+              <p className="expanded">
+                <span>Also searched related concepts</span>
+                {data.expanded_terms.map((t) => <mark key={t} className="hl hl--semantic">{t}</mark>)}
+              </p>
+            )}
+            {loading && <Skeleton />}
+            {!loading && data?.results?.map((r, i) => (
+              <ResultCard
+                key={r.doc_id}
+                result={r}
+                rank={(data.page - 1) * data.page_size + i + 1}
+                maxScore={maxScore}
+                index={i}
+                terms={data.terms || []}
+                expanded={data.expanded_terms || []}
+                onOpen={() => setViewing(i)}
+              />
+            ))}
+            {!loading && data && data.total === 0 && (
+              <div className="empty">
+                <p className="empty__mark">∅</p>
+                <h3>Nothing on these shelves</h3>
+                <p>Try fewer words, turn on <strong>Related concepts</strong>, or clear the filters.</p>
+              </div>
+            )}
+            {!loading && data && (
+              <Pagination page={data.page} totalPages={data.total_pages} onChange={(p) => runSearch(data.query, p)} />
+            )}
+          </main>
+        </div>
       )}
 
-      <footer className="footer">CS-250 DSA Project · Hashir · Haroon · Jawad · Data: arXiv (CC0)</footer>
+      <footer className="colophon">
+        <span>Indexed with a custom lexicon, inverted index &amp; barrels</span>
+        <span>Paper metadata courtesy of arXiv (CC0)</span>
+      </footer>
+
+      {viewing !== null && data?.results?.[viewing] && (
+        <PaperModal
+          results={data.results}
+          index={viewing}
+          terms={data.terms || []}
+          expanded={data.expanded_terms || []}
+          onClose={() => setViewing(null)}
+          onNavigate={setViewing}
+          onToast={showToast}
+        />
+      )}
+
+      <div className={`toast ${toast ? "toast--show" : ""}`} role="status">{toast}</div>
     </div>
   );
 }

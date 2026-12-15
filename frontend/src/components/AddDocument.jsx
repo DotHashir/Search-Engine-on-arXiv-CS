@@ -1,30 +1,42 @@
 import { useEffect, useRef, useState } from "react";
 import { addManual, getJobStatus, uploadFile } from "../api.js";
+import PaperPage from "./PaperPage.jsx";
 
 const TABS = [
-  { id: "manual", label: "✍️ Manual entry" },
-  { id: "json", label: "🗂️ JSON file" },
-  { id: "text", label: "📄 Text file" },
+  { id: "manual", label: "Write it", icon: "✎" },
+  { id: "json", label: "JSON file", icon: "{ }" },
+  { id: "text", label: "Text file", icon: "¶" },
 ];
 const ACCEPT = { json: ".json,.jsonl", text: ".txt" };
-const HELP = {
-  json: "A .json array / object or .jsonl file in the arXiv dataset format (id, title, abstract, authors, categories, …).",
-  text: "A .txt file: the first line is the title, everything after it is the abstract.",
-};
 const EMPTY_FORM = { title: "", abstract: "", authors: "", categories: "cs.IR" };
+const SAMPLES = {
+  json: `[
+  {
+    "id": "2512.00001",
+    "title": "Efficient Tries for Query Autocompletion",
+    "authors": "Ada Lovelace, Alan Turing",
+    "abstract": "We present a compact trie that ...",
+    "categories": "cs.DS cs.IR",
+    "update_date": "2025-12-01"
+  }
+]`,
+  text: `Efficient Tries for Query Autocompletion
+We present a compact trie that stores the best
+completions at every node, so suggestions are
+returned in microseconds for any prefix ...`,
+};
 
 // Polls the background job until it is done or failed (indexing never blocks searches).
 function useJob(jobId) {
   const [job, setJob] = useState(null);
   useEffect(() => {
-    if (!jobId) return undefined;
+    if (!jobId) { setJob(null); return undefined; }
     let stopped = false;
-    const t0 = performance.now();
     const poll = async () => {
       try {
         const s = await getJobStatus(jobId);
         if (stopped) return;
-        setJob({ ...s, elapsed: Math.round(performance.now() - t0) });
+        setJob(s);
         if (s.status === "queued" || s.status === "running") setTimeout(poll, 300);
       } catch (err) {
         if (!stopped) setJob({ status: "failed", error: err.message });
@@ -51,13 +63,33 @@ function DropZone({ kind, file, setFile }) {
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && inputRef.current?.click()}
     >
       <input ref={inputRef} type="file" accept={ACCEPT[kind]} hidden onChange={(e) => setFile(e.target.files[0] || null)} />
-      <div className="drop__icon">{file ? "✅" : "⬆️"}</div>
+      <span className="drop__file" aria-hidden="true"><span>{kind === "json" ? "JSON" : "TXT"}</span></span>
       {file ? (
-        <p><strong>{file.name}</strong> · {(file.size / 1024).toFixed(1)} KB<br /><span className="muted">Click to choose another file</span></p>
+        <p><strong>{file.name}</strong><br /><span className="muted">{(file.size / 1024).toFixed(1)} KB · click to change</span></p>
       ) : (
-        <p><strong>Drop your file here</strong> or click to browse<br /><span className="muted">{ACCEPT[kind]} · max 20 MB</span></p>
+        <p><strong>Drop your file here</strong> or <u>browse</u><br /><span className="muted">{ACCEPT[kind]} · up to 20 MB</span></p>
       )}
     </div>
+  );
+}
+
+function Steps({ job, ready }) {
+  const status = job?.status;
+  const stage = status === "done" ? 3 : status === "queued" || status === "running" ? 2 : ready ? 1 : 0;
+  const steps = ["Describe the paper", "Cataloguing", "Searchable"];
+  return (
+    <ol className="steps">
+      {steps.map((label, i) => {
+        const n = i + 1;
+        const state = status === "failed" && n === 2 ? "failed" : stage > n || (stage === 3 && n === 3) ? "done" : stage === n ? "active" : "";
+        return (
+          <li key={label} className={`steps__item steps__item--${state || "todo"}`}>
+            <span className="steps__dot">{state === "done" ? "✓" : state === "failed" ? "!" : n}</span>
+            <span>{label}</span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -72,9 +104,13 @@ export default function AddDocument({ onSearch }) {
 
   const abstractWords = form.abstract.trim() ? form.abstract.trim().split(/\s+/).length : 0;
   const manualValid = form.title.trim() && abstractWords >= 10;
-  const canSubmit = !submitting && (tab === "manual" ? manualValid : !!file);
+  const ready = tab === "manual" ? manualValid : !!file;
+  const running = job && (job.status === "queued" || job.status === "running");
+  const done = job?.status === "done";
+  const tabIndex = TABS.findIndex((t) => t.id === tab);
 
   const switchTab = (id) => { setTab(id); setFile(null); setError(""); setJobId(null); };
+  const set = (key) => (e) => { setForm({ ...form, [key]: e.target.value }); if (done) setJobId(null); };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -92,84 +128,109 @@ export default function AddDocument({ onSearch }) {
   };
 
   const reset = () => { setForm(EMPTY_FORM); setFile(null); setJobId(null); setError(""); };
-  const running = job && (job.status === "queued" || job.status === "running");
+  const cats = form.categories.split(/[\s,]+/).filter(Boolean);
 
   return (
-    <main className="add">
-      <div className="add__head">
-        <h2>Add papers to the index</h2>
-        <p className="muted">New papers are indexed in the background in well under a minute and become searchable immediately. Searching keeps working while they are added.</p>
-      </div>
+    <main className="contribute">
+      <section className="contribute__form">
+        <h1 className="contribute__title">Add a paper to the library</h1>
+        <p className="contribute__lede">
+          It is catalogued in the background, in well under a minute, and can be searched the moment it is done.
+          Searching keeps working while it happens.
+        </p>
 
-      <div className="tabs" role="tablist">
-        {TABS.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id}
-                  className={`tabs__tab ${tab === t.id ? "tabs__tab--active" : ""}`} onClick={() => switchTab(t.id)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
+        <Steps job={job} ready={ready} />
 
-      <form className="panel" onSubmit={submit}>
-        {tab === "manual" ? (
-          <>
-            <label className="field">
-              <span>Title *</span>
-              <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })}
-                     placeholder="e.g. Efficient Tries for Real-Time Query Autocompletion" maxLength={300} />
-            </label>
-            <label className="field">
-              <span>Abstract * <em className={abstractWords >= 10 ? "ok" : ""}>{abstractWords} words (min 10)</em></span>
-              <textarea rows={6} value={form.abstract} onChange={(e) => setForm({ ...form, abstract: e.target.value })}
-                        placeholder="Paste or write the abstract…" />
-            </label>
-            <div className="field-row">
+        <div className="segmented" role="tablist" style={{ "--i": tabIndex }}>
+          <span className="segmented__pill" aria-hidden="true" />
+          {TABS.map((t) => (
+            <button key={t.id} role="tab" aria-selected={tab === t.id}
+                    className={`segmented__tab ${tab === t.id ? "is-active" : ""}`} onClick={() => switchTab(t.id)}>
+              <span className="segmented__icon">{t.icon}</span>{t.label}
+            </button>
+          ))}
+        </div>
+
+        <form className="sheet" onSubmit={submit}>
+          {tab === "manual" ? (
+            <>
               <label className="field">
-                <span>Authors</span>
-                <input value={form.authors} onChange={(e) => setForm({ ...form, authors: e.target.value })} placeholder="Ada Lovelace, Alan Turing" />
+                <span className="field__label">Title</span>
+                <input value={form.title} onChange={set("title")} placeholder="Efficient Tries for Real-Time Query Autocompletion" maxLength={300} />
               </label>
               <label className="field">
-                <span>Categories</span>
-                <input value={form.categories} onChange={(e) => setForm({ ...form, categories: e.target.value })} placeholder="cs.IR cs.DS" />
+                <span className="field__label">
+                  Abstract
+                  <span className={`field__count ${abstractWords >= 10 ? "ok" : ""}`}>
+                    {abstractWords >= 10 ? `✓ ${abstractWords} words` : `${abstractWords} / 10 words minimum`}
+                  </span>
+                </span>
+                <textarea rows={6} value={form.abstract} onChange={set("abstract")} placeholder="Write or paste the abstract…" />
               </label>
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="muted">{HELP[tab]}</p>
+              <div className="field-row">
+                <label className="field">
+                  <span className="field__label">Authors</span>
+                  <input value={form.authors} onChange={set("authors")} placeholder="Ada Lovelace, Alan Turing" />
+                </label>
+                <label className="field">
+                  <span className="field__label">Categories</span>
+                  <input value={form.categories} onChange={set("categories")} placeholder="cs.IR cs.DS" />
+                </label>
+              </div>
+            </>
+          ) : (
             <DropZone kind={tab} file={file} setFile={setFile} />
-          </>
+          )}
+
+          {error && <div className="notice notice--error">{error}</div>}
+          {job?.status === "failed" && <div className="notice notice--error">Could not catalogue it: {job.error}</div>}
+
+          <div className="sheet__actions">
+            <button type="button" className="btn btn--ghost" onClick={reset}>Clear</button>
+            <button type="submit" className="btn btn--primary btn--lg" disabled={!ready || submitting || running}>
+              {submitting || running ? <><span className="spinner" /> Cataloguing…</> : <>Add to the library <span className="btn__arrow">→</span></>}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="contribute__preview" aria-label="Preview">
+        <p className="preview__label">
+          {tab === "manual" ? "Live preview · how it will appear in the library" : `Expected format · ${tab === "json" ? ".json / .jsonl" : ".txt"}`}
+        </p>
+        {tab === "manual" ? (
+          <div className={`preview__page ${done ? "preview__page--done" : ""}`}>
+            <PaperPage
+              title={form.title}
+              authors={form.authors}
+              abstract={form.abstract}
+              year={new Date().getFullYear()}
+              categories={cats}
+              arxivId={done ? "new paper" : ""}
+              placeholder={!form.title && !form.abstract}
+            >
+              {done && <div className="stamp" aria-hidden="true">Indexed<small>{new Date().toLocaleDateString()}</small></div>}
+            </PaperPage>
+          </div>
+        ) : (
+          <pre className="sample"><code>{SAMPLES[tab]}</code></pre>
         )}
 
-        {error && <div className="alert">⚠️ {error}</div>}
-
-        <div className="panel__actions">
-          <button type="button" className="btn-ghost" onClick={reset}>Reset</button>
-          <button type="submit" className="btn-primary" disabled={!canSubmit || running}>
-            {submitting || running ? <span className="spinner" /> : "Add to index"}
-          </button>
-        </div>
-      </form>
-
-      {job && (
-        <div className={`job job--${job.status}`} aria-live="polite">
-          <div className="job__bar"><span /></div>
-          {running && <p>⏳ Indexing… <span className="muted">({job.status})</span></p>}
-          {job.status === "done" && (
-            <>
-              <p>
-                🎉 Added <strong>{job.doc_ids?.length || 0}</strong> paper{job.doc_ids?.length === 1 ? "" : "s"}
-                {job.skipped_duplicates ? `, skipped ${job.skipped_duplicates} duplicate(s)` : ""} in{" "}
-                <strong>{Math.round(job.took_ms ?? job.elapsed)} ms</strong>.
-              </p>
-              {tab === "manual" && form.title && (
-                <button className="chip" onClick={() => onSearch(form.title)}>🔍 Search for it now</button>
-              )}
-            </>
-          )}
-          {job.status === "failed" && <p>❌ Failed: {job.error}</p>}
-        </div>
-      )}
+        {done && (
+          <div className="done-card">
+            <p>
+              <strong>{job.doc_ids?.length || 0}</strong> paper{job.doc_ids?.length === 1 ? "" : "s"} added
+              {job.skipped_duplicates ? `, ${job.skipped_duplicates} duplicate(s) skipped` : ""} in{" "}
+              <strong>{Math.round(job.took_ms)} ms</strong>.
+            </p>
+            {tab === "manual" && form.title && (
+              <button className="btn btn--dark btn--sm" onClick={() => onSearch(form.title)}>
+                Find it in the library <span className="btn__arrow">→</span>
+              </button>
+            )}
+          </div>
+        )}
+      </section>
     </main>
   );
 }

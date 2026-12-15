@@ -14,14 +14,14 @@ export default function Pagination({ page, totalPages, onChange }) {
   if (!totalPages || totalPages <= 1) return null;
   return (
     <nav className="pager" aria-label="Pagination">
-      <button className="pager__btn" disabled={page <= 1} onClick={() => onChange(page - 1)}>← Prev</button>
+      <button className="btn btn--ghost btn--sm pager__btn" disabled={page <= 1} onClick={() => onChange(page - 1)}>‹ Previous</button>
       {pageList(page, totalPages).map((p) =>
         typeof p === "string" ? (
           <span key={p} className="pager__gap">…</span>
         ) : (
           <button
             key={p}
-            className={`pager__num ${p === page ? "pager__num--active" : ""}`}
+            className={`btn btn--sm pager__num ${p === page ? "pager__num--active" : ""}`}
             aria-current={p === page ? "page" : undefined}
             onClick={() => onChange(p)}
           >
@@ -29,7 +29,7 @@ export default function Pagination({ page, totalPages, onChange }) {
           </button>
         )
       )}
-      <button className="pager__btn" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>Next →</button>
+      <button className="btn btn--ghost btn--sm pager__btn" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>Next ›</button>
     </nav>
   );
 }

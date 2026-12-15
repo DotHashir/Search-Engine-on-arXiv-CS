@@ -1,40 +1,65 @@
-const CATEGORIES = [
-  ["", "All categories"], ["cs.AI", "Artificial Intelligence"], ["cs.CL", "Computation & Language"],
-  ["cs.CR", "Cryptography & Security"], ["cs.CV", "Computer Vision"], ["cs.DB", "Databases"],
-  ["cs.DC", "Distributed Computing"], ["cs.DS", "Data Structures & Algorithms"], ["cs.GT", "Game Theory"],
-  ["cs.HC", "Human-Computer Interaction"], ["cs.IR", "Information Retrieval"], ["cs.IT", "Information Theory"],
-  ["cs.LG", "Machine Learning"], ["cs.LO", "Logic"], ["cs.NE", "Neural & Evolutionary"],
-  ["cs.NI", "Networking"], ["cs.PL", "Programming Languages"], ["cs.RO", "Robotics"],
-  ["cs.SE", "Software Engineering"], ["cs.SI", "Social Networks"], ["cs.SY", "Systems & Control"],
-];
+import { CATEGORIES } from "../categories.js";
+
 const YEARS = Array.from({ length: 2026 - 2010 + 1 }, (_, i) => 2010 + i);
 
-// Semantic toggle + category and year-range filters. Any change re-runs the search from page 1.
+// "Refine" sidebar: semantic switch, category list and year range. Any change re-runs the search.
 export default function Filters({ filters, onChange }) {
   const set = (key, value) => onChange({ ...filters, [key]: value });
+  const active = filters.category || filters.yearFrom || filters.yearTo;
+
   return (
-    <div className="filters">
-      <label className={`toggle ${filters.semantic ? "toggle--on" : ""}`} title="Also match synonyms and related concepts (GloVe)">
+    <aside className="refine" aria-label="Refine results">
+      <h3 className="refine__title">Refine</h3>
+
+      <label className={`switch ${filters.semantic ? "switch--on" : ""}`}>
         <input type="checkbox" checked={filters.semantic} onChange={(e) => set("semantic", e.target.checked)} />
-        <span className="toggle__track"><span className="toggle__thumb" /></span>
-        <span>✨ Semantic</span>
+        <span className="switch__track"><span className="switch__thumb" /></span>
+        <span className="switch__text">
+          <strong>Related concepts</strong>
+          <small>also match synonyms, e.g. car → vehicle</small>
+        </span>
       </label>
-      <select className="select" value={filters.category} onChange={(e) => set("category", e.target.value)} aria-label="Category">
-        {CATEGORIES.map(([v, label]) => <option key={v} value={v}>{v ? `${v} · ${label}` : label}</option>)}
-      </select>
-      <select className="select" value={filters.yearFrom} onChange={(e) => set("yearFrom", e.target.value)} aria-label="From year">
-        <option value="">From year</option>
-        {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
-      </select>
-      <select className="select" value={filters.yearTo} onChange={(e) => set("yearTo", e.target.value)} aria-label="To year">
-        <option value="">To year</option>
-        {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
-      </select>
-      {(filters.category || filters.yearFrom || filters.yearTo) && (
-        <button className="filters__clear" onClick={() => onChange({ ...filters, category: "", yearFrom: "", yearTo: "" })}>
+
+      <div className="refine__group">
+        <span className="refine__label">Published between</span>
+        <div className="refine__years">
+          <select value={filters.yearFrom} onChange={(e) => set("yearFrom", e.target.value)} aria-label="From year">
+            <option value="">any</option>
+            {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+          <span>–</span>
+          <select value={filters.yearTo} onChange={(e) => set("yearTo", e.target.value)} aria-label="To year">
+            <option value="">any</option>
+            {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div className="refine__group">
+        <span className="refine__label">Subject</span>
+        <ul className="refine__cats">
+          <li>
+            <button className={!filters.category ? "is-active" : ""} onClick={() => set("category", "")}>
+              All subjects
+            </button>
+          </li>
+          {CATEGORIES.map((c) => (
+            <li key={c.code}>
+              <button className={filters.category === c.code ? "is-active" : ""} onClick={() => set("category", c.code)}>
+                <i style={{ background: c.cloth }} />
+                {c.name}
+                <code>{c.code}</code>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {active && (
+        <button className="refine__clear" onClick={() => onChange({ ...filters, category: "", yearFrom: "", yearTo: "" })}>
           Clear filters
         </button>
       )}
-    </div>
+    </aside>
   );
 }
