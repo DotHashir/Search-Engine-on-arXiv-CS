@@ -23,8 +23,10 @@ Everything is read from files (no database), and only small per-document numeric
 """
 
 import heapq
+import json
 import math
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -40,12 +42,14 @@ try:
     from src.doc_index import DocumentIndex, RECORD_SIZE, CS_CATEGORIES
     from src.forward_index import ForwardIndex
     from src.barrels import BarrelIndex
+    from src.semantic import SemanticExpander
 except ImportError:
     from tokenizer import tokenize
     from lexicon import Lexicon
     from doc_index import DocumentIndex, RECORD_SIZE, CS_CATEGORIES
     from forward_index import ForwardIndex
     from barrels import BarrelIndex
+    from semantic import SemanticExpander
 
 # ----------------------------- ranking constants ----------------------------- #
 BM25_K1 = 1.2               # term-frequency saturation
@@ -104,6 +108,14 @@ for _cat, _words in CATEGORY_KEYWORDS.items():
             _KEYWORD_TO_MASK[_w] = _KEYWORD_TO_MASK.get(_w, 0) | (1 << _CAT_BIT[_cat])
 
 _SECONDS_PER_YEAR = 365.2425 * 24 * 3600
+# Real arXiv ids: new style 2503.16286(v2) or old style cs/0102003. Locally added docs ("local-...") get no link.
+_ARXIV_ID_RE = re.compile(r"^(\d{4}\.\d{4,5}|[a-z\-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
+# LaTeX leftovers in author names, e.g. Bj{\o}rk -> Bjork, Schr\"odinger -> Schrodinger
+_LATEX_AUTHOR_RE = re.compile(r"\\(?:[\"'`^~=.]|[Hcuvkdb](?=\{))?\{?\\?([a-zA-Z])\}?")
+
+
+def _clean_authors(authors: str) -> str:
+    return _LATEX_AUTHOR_RE.sub(r"\1", authors).replace("{", "").replace("}", "")
 
 
 def _ts_to_year(ts: int) -> Optional[int]:
@@ -153,7 +165,15 @@ class SearchEngine:
         self.doc_index = doc_index if doc_index is not None else DocumentIndex(str(self.index_dir))
         self.barrels = barrels if barrels is not None else BarrelIndex(str(self.index_dir))
         self.forward = forward_index if forward_index is not None else ForwardIndex(str(self.index_dir))
-        self.expander = expander  # optional semantic query expander (src/semantic.py)
+        # Semantic expander: use the one passed in, else load it if embeddings were built
+        if expander is None and SemanticExpander.available(str(self.index_dir)):
+            expander = SemanticExpander(str(self.index_dir), self.lexicon)
+        self.expander = expander
+
+        # Own read-only file descriptors for doc records, so result building never shares a file
+        # handle with DocumentIndex.add_document (which closes its handle) during live adds.
+        self._bin_fd: Optional[int] = None
+        self._info_fd: Optional[int] = None
 
         self._lock = threading.RLock()
         self._cache: "OrderedDict[tuple, Tuple[np.ndarray, np.ndarray, List[str]]]" = OrderedDict()
@@ -178,6 +198,8 @@ class SearchEngine:
         meta_mult = (1.0 + RECENCY_WEIGHT * recency + PUBLISHED_WEIGHT * published
                      + REVISION_WEIGHT * revisions).astype(np.float32)
         active = records["status"] == 1
+        ts = np.where(records["created_ts"] > 0, records["created_ts"], records["updated_ts"]).astype("datetime64[s]")
+        year_arr = np.where(ts.astype(np.int64) > 0, ts.astype("datetime64[Y]").astype(np.int64) + 1970, 0)
 
         with self._lock:
             self.num_docs = int(records.shape[0])
@@ -186,6 +208,7 @@ class SearchEngine:
             self.cat_mask = records["cat_mask"].astype(np.uint64)
             self.meta_mult = meta_mult
             self.active = active
+            self.years = year_arr.astype(np.int32)
             self._num_loaded = self.num_docs
             self._cache.clear()
 
@@ -265,7 +288,7 @@ class SearchEngine:
                 return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
             candidates = candidates[(self.cat_mask[candidates] & np.uint64(1 << bit)) != 0]
         if year_from or year_to:
-            years = np.array([self._doc_year(int(d)) or 0 for d in candidates])
+            years = self.years[candidates]
             keep = np.ones(candidates.size, dtype=bool)
             if year_from:
                 keep &= years >= year_from
@@ -318,12 +341,25 @@ class SearchEngine:
         return doc_ids[order], scores[order]
 
     # ------------------------------- result building ------------------------------ #
-    def _doc_year(self, doc_id: int) -> Optional[int]:
-        try:
-            meta = self.doc_index.get_ranking_metadata(doc_id)
-        except IndexError:
-            return None
-        return _ts_to_year(meta["created_ts"] or meta["updated_ts"])
+    def _read_doc(self, doc_id: int) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        # (display info, ranking record) for one doc: 2 positioned reads (os.pread when available)
+        bin_path, info_path = self.index_dir / "doc_index.bin", self.index_dir / "doc_info.jsonl"
+        if hasattr(os, "pread"):
+            if self._bin_fd is None:
+                self._bin_fd = os.open(bin_path, os.O_RDONLY)
+                self._info_fd = os.open(info_path, os.O_RDONLY)
+            raw = os.pread(self._bin_fd, RECORD_SIZE, doc_id * RECORD_SIZE)
+            rec = np.frombuffer(raw, dtype=DOC_RECORD_DTYPE)[0]
+            info_raw = os.pread(self._info_fd, int(rec["info_length"]), int(rec["info_offset"]))
+        else:  # Windows: open per call (still only 2 small reads)
+            with open(bin_path, "rb") as f:
+                f.seek(doc_id * RECORD_SIZE)
+                rec = np.frombuffer(f.read(RECORD_SIZE), dtype=DOC_RECORD_DTYPE)[0]
+            with open(info_path, "rb") as f:
+                f.seek(int(rec["info_offset"]))
+                info_raw = f.read(int(rec["info_length"]))
+        meta = {"created_ts": int(rec["created_ts"]), "updated_ts": int(rec["updated_ts"])}
+        return json.loads(info_raw.decode("utf-8")), meta
 
     @staticmethod
     def _snippet(abstract: str, terms: Sequence[str]) -> str:
@@ -341,19 +377,18 @@ class SearchEngine:
         return ("… " if start > 0 else "") + text + (" …" if start + SNIPPET_WORDS < len(words) else "")
 
     def _build_result(self, doc_id: int, score: float, terms: Sequence[str]) -> Dict[str, Any]:
-        info = self.doc_index.get_document_info(doc_id)
-        meta = info.get("ranking_meta", {})
+        info, meta = self._read_doc(doc_id)
         arxiv_id = info.get("id", "")
         return {
             "doc_id": doc_id,
             "arxiv_id": arxiv_id,
             "title": info.get("title", ""),
-            "authors": info.get("authors", ""),
+            "authors": _clean_authors(info.get("authors", "")),
             "abstract_snippet": self._snippet(info.get("abstract", ""), terms),
             "categories": info.get("categories", "").split(),
             "year": _ts_to_year(meta.get("created_ts") or meta.get("updated_ts") or 0),
             "score": round(float(score), 4),
-            "url": f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else None,
+            "url": f"https://arxiv.org/abs/{arxiv_id}" if _ARXIV_ID_RE.match(arxiv_id) else None,
             "doi": info.get("doi"),
             "journal_ref": info.get("journal-ref"),
         }
@@ -416,6 +451,7 @@ if __name__ == "__main__":
     engine = SearchEngine(index_dir=str(project_root / "index"))
     print(f"Loaded search engine over {engine.num_docs:,} documents, {len(engine.lexicon):,} words.\n")
 
+    print(f"Semantic expansion: {'on' if engine.expander else 'off (run src/semantic.py --glove ...)'}\n")
     for q in ("graph", "neural networks", "reinforcement learning robot",
               "convolutional neural network image classification", "quantum error correction codes"):
         res = engine.search(q, page=1, page_size=3)
@@ -423,3 +459,10 @@ if __name__ == "__main__":
         for r in res["results"]:
             print(f"   [{r['score']:.3f}] ({r['year']}) {r['title'][:90]}")
         print()
+
+    if engine.expander:
+        for q in ("car accident", "image recognition"):
+            res = engine.search(q, page_size=3, semantic=True)
+            print(f"semantic {q!r}: +{res['expanded_terms']} -> {res['total']:,} results in {res['took_ms']} ms")
+            for r in res["results"]:
+                print(f"   [{r['score']:.3f}] {r['title'][:90]}")
