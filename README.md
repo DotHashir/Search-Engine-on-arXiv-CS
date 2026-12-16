@@ -38,7 +38,7 @@ data/arxiv_cs_subset.jsonl(.gz)
               frontend/    (React + Vite, talks to /api/*)
 ```
 
-`src/semantic.py` and `scripts/benchmark.py` arrive in Hashir's next commits. Until `src/semantic.py` exists, the engine runs without query expansion (`/api/health` reports `"semantic": false`) and `build_all.py` skips the embeddings step.
+If no GloVe file is present in `data/glove/`, the engine runs without query expansion (`/api/health` reports `"semantic": false`) and `build_all.py` skips the embeddings step.
 
 ## Quick Start
 
@@ -85,21 +85,25 @@ python -m unittest discover tests -v
 | File | Covers |
 |------|--------|
 | `tests/test_autocomplete.py` | Trie ranking (df, then alphabetical), max 5 results, empty and unknown prefixes, live inserts, normalisation, concurrent readers and a writer, timing |
+| `tests/test_barrels.py` | Size-balanced partitioning, exact equality with `InvertedIndex`, short barrels, LRU cache bound, multi-word intersection, dynamic adds, delta merging, persistence, concurrent reads during merge |
 | `tests/test_ingest.py` | JSON / JSONL / text / manual ingestion, immediate searchability, autocomplete updates, duplicates, validation errors, async job flow, searches during a batch, merge identity, one-document timing |
+| `tests/test_search.py` | BM25F title/author weighting, multi-word coverage & proximity, category boost, year/category filters, pagination, query cache, LaTeX author cleaning, GloVe semantic expansion, speed limits |
 
-Both files build their own small synthetic index in a temp folder, so they do not need `index/`.
+All four test files build their own small synthetic index in a temp folder, so they do not need `index/`.
 
 ## Performance
 
-Measurements are produced by `scripts/benchmark.py` and written to `docs/benchmark_results.md` (both arrive in Hashir's next commits). The limits from `docs/requirements.md` are:
+Measured by `scripts/benchmark.py` over the full **75,000-paper** index (`204,167` words, semantic search enabled, cold ranking with result cache cleared). Full report in [docs/benchmark_results.md](docs/benchmark_results.md):
 
-| Measure | Limit |
-|---------|-------|
-| Single-word query | < 500 ms |
-| Multi-word (5-word) query | < 1.5 s |
-| Autocomplete | < 100 ms |
-| Add a document (non-blocking) | < 1 minute |
-| RAM (< 100,000 documents, incl. embeddings) | < 2 GB |
+| Measure | Measured (Avg / Max) | Limit | Result |
+|---------|----------------------|-------|--------|
+| Single-word query (100 runs) | 11.13 ms / 33.93 ms | < 500 ms | Pass |
+| Multi-word query, 2–5 words (100 runs) | 87.13 ms / 161.78 ms | < 1,500 ms | Pass |
+| Worst case: 5 most common words | 250.46 ms / 275.78 ms | < 1,500 ms | Pass |
+| Semantic multi-word query (30 runs) | 176.15 ms / 286.12 ms | < 1,500 ms | Pass |
+| Autocomplete `suggest()` (1,000 runs) | 0.01 ms / 0.09 ms | < 100 ms | Pass |
+| Add one document (searchable immediately) | 1.12 s | < 60 s | Pass |
+| RAM (whole process, incl. GloVe embeddings) | 205 MB | ≤ 2,048 MB | Pass |
 
 ## Project Structure
 
@@ -135,7 +139,9 @@ Measurements are produced by `scripts/benchmark.py` and written to `docs/benchma
 │   └── tokenizer.py               # LaTeX/Unicode-aware CS paper & query tokenizer
 ├── tests/
 │   ├── test_autocomplete.py
-│   └── test_ingest.py
+│   ├── test_barrels.py
+│   ├── test_ingest.py
+│   └── test_search.py
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -167,15 +173,13 @@ python3 src/barrels.py
 
 `src/barrels.py` splits the inverted index into barrels, prints a per-barrel size table, verifies that every word returns exactly the same postings as the monolithic `inverted_index.bin`, and times 1- to 5-word queries.
 
-### Running the Tests
+### Running Barrel Tests
 
 ```bash
 python3 -m unittest tests.test_barrels -v
 ```
 
-(`tests/test_barrels.py` is not in the repository yet; the test files that exist are listed under **Testing** above.)
-
-The tests build a small synthetic corpus, run it through the real `DocumentIndex -> Lexicon -> ForwardIndex -> InvertedIndex` pipeline, and check barrel partitioning, equality with the inverted index, short barrels, the LRU cache bound, multi-word intersection, dynamic document addition, delta merging, persistence across restarts, and concurrent reads during a merge.
+`tests/test_barrels.py` builds a small synthetic corpus, runs it through the real `DocumentIndex -> Lexicon -> ForwardIndex -> InvertedIndex` pipeline, and checks barrel partitioning, equality with the inverted index, short barrels, the LRU cache bound, multi-word intersection, dynamic document addition, delta merging, persistence across restarts, and concurrent reads during a merge.
 
 ### Extracting the Full Dataset After Cloning
 
