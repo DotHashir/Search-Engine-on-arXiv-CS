@@ -9,14 +9,14 @@ Usage (from the project root):
     python scripts/build_all.py                  # 1,000-paper sample -> index/
     python scripts/build_all.py --full           # 75,000-paper dataset (decompresses the .gz if needed)
     python scripts/build_all.py --index-dir /tmp/idx --clean --yes
-    python scripts/build_all.py --glove path/to/glove.6B.100d.txt
+    python scripts/build_all.py --glove path/to/glove.txt
 
 For every step it prints the time taken and the peak RAM of the build process so far, then a summary
 table, the total time, and a check against the RAM limit in docs/requirements.md
 (2 GB below 100,000 documents, 4 GB from 100,000 documents).
 
 Semantic embeddings are optional: they are built only if src/semantic.py (providing build_embeddings)
-and the GloVe file (default data/glove/glove.6B.100d.txt) both exist; otherwise the step is skipped.
+and a GloVe .txt file (auto-detected in data/glove/ or passed via --glove) both exist; otherwise the step is skipped.
 
 Exit code: 0 = everything built (and within the RAM limit), 1 = a step failed or RAM limit exceeded,
 2 = bad usage (missing dataset / GloVe file, clean refused).
@@ -48,8 +48,24 @@ DATA_DIR = PROJECT_ROOT / "data"
 SAMPLE_CANDIDATES = (DATA_DIR / "arxiv_cs_sample.jsonl", DATA_DIR / "sample_1000.jsonl")
 FULL_JSONL = DATA_DIR / "arxiv_cs_subset.jsonl"
 FULL_GZ = DATA_DIR / "arxiv_cs_subset.jsonl.gz"
-DEFAULT_GLOVE = DATA_DIR / "glove" / "glove.6B.100d.txt"
+GLOVE_DIR = DATA_DIR / "glove"
+PREFERRED_GLOVE_FILES = (
+    "wiki_giga_2024_100_MFT20_vectors_seed_2024_alpha_0.75_eta_0.05.050_combined.txt",
+    "glove.6B.100d.txt",
+)
 SEMANTIC_MODULE = PROJECT_ROOT / "src" / "semantic.py"
+
+
+def find_default_glove() -> Optional[Path]:
+    """Return a GloVe .txt file in data/glove/, preferring known 100d filenames."""
+    if not GLOVE_DIR.is_dir():
+        return None
+    for name in PREFERRED_GLOVE_FILES:
+        candidate = GLOVE_DIR / name
+        if candidate.is_file():
+            return candidate
+    txt_files = sorted(p for p in GLOVE_DIR.glob("*.txt") if p.is_file())
+    return txt_files[0] if txt_files else None
 
 PROTECTED_PROJECT_DIRS = {"src", "data", "docs", "api", "frontend", "tests", "scripts", ".git", "node_modules"}
 
@@ -339,7 +355,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--full", action="store_true",
                         help="use the 75,000-paper data/arxiv_cs_subset.jsonl (decompressed from the .gz if missing)")
     parser.add_argument("--index-dir", default=str(PROJECT_ROOT / "index"), help="output folder (default: <project>/index)")
-    parser.add_argument("--glove", default=None, help=f"GloVe file (default: {DEFAULT_GLOVE.relative_to(PROJECT_ROOT)})")
+    parser.add_argument("--glove", default=None, help="GloVe .txt file (default: auto-detect in data/glove/)")
     parser.add_argument("--clean", action="store_true", help="delete the index folder first (asks unless --yes)")
     parser.add_argument("--yes", action="store_true", help="do not ask for confirmation with --clean")
     args = parser.parse_args(argv)
@@ -361,7 +377,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
 
     glove_given = args.glove is not None
-    glove_path = Path(args.glove) if glove_given else DEFAULT_GLOVE
+    glove_path = Path(args.glove) if glove_given else find_default_glove()
     if glove_given and not glove_path.is_file():
         print(f"GloVe file not found: {glove_path}")
         return 2
@@ -398,8 +414,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         skip_step(results, memory, "semantic embeddings", "an earlier step failed")
     elif not SEMANTIC_MODULE.exists():
         skip_step(results, memory, "semantic embeddings", "src/semantic.py does not exist yet")
-    elif not glove_path.is_file():
-        skip_step(results, memory, "semantic embeddings", f"GloVe file not found at {glove_path}")
+    elif glove_path is None or not glove_path.is_file():
+        skip_step(results, memory, "semantic embeddings", f"No GloVe .txt file found in {GLOVE_DIR}")
     else:
         ok = run_step(results, memory, "semantic embeddings", lambda: build_embeddings_step(index_dir, glove_path))
     if results[-1].status == "skipped" and (index_dir / "embeddings.npy").exists():

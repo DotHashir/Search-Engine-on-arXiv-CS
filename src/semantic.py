@@ -16,8 +16,8 @@ The pre-trained vectors only provide word coordinates; all matching logic below 
    SearchEngine scores documents with the typed words higher than documents with only synonyms.
 
 Usage:
-    python src/semantic.py --glove data/glove/glove.6B.100d.txt     # build + demo
-    python src/semantic.py                                           # demo with existing embeddings
+    python src/semantic.py                                           # auto-detects data/glove/*.txt if needed, then demo
+    python src/semantic.py --glove path/to/glove.txt                 # build from a specific file + demo
 """
 
 import argparse
@@ -37,7 +37,23 @@ except ImportError:
 
 EMBEDDINGS_FILE = "embeddings.npy"
 VOCAB_FILE = "embedding_vocab.json"
-DEFAULT_GLOVE = Path("data") / "glove" / "glove.6B.100d.txt"
+GLOVE_DIR = Path("data") / "glove"
+PREFERRED_GLOVE_FILES = (
+    "wiki_giga_2024_100_MFT20_vectors_seed_2024_alpha_0.75_eta_0.05.050_combined.txt",
+    "glove.6B.100d.txt",
+)
+
+
+def find_glove_file(glove_dir: Path) -> Optional[Path]:
+    """Return a GloVe .txt file from glove_dir, preferring known 100d filenames."""
+    if not glove_dir.is_dir():
+        return None
+    for name in PREFERRED_GLOVE_FILES:
+        candidate = glove_dir / name
+        if candidate.is_file():
+            return candidate
+    txt_files = sorted(p for p in glove_dir.glob("*.txt") if p.is_file())
+    return txt_files[0] if txt_files else None
 
 NEIGHBOURS_PER_WORD = 3      # synonyms added per query word
 NEIGHBOURS_CONCEPT = 3       # extra words from the whole-query concept vector
@@ -55,13 +71,16 @@ def build_embeddings(glove_path: str, lexicon: Lexicon, index_dir: str) -> Tuple
     t0 = time.perf_counter()
     words: List[str] = []
     vectors: List[np.ndarray] = []
+    seen = set()
     dim: Optional[int] = None
     with open(glove_path, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             word, _, rest = line.rstrip().partition(" ")
-            if lexicon.get_word_id(word) is None:
+            if not rest or word in seen or lexicon.get_word_id(word) is None:
                 continue
-            vec = np.array(rest.split(" "), dtype=np.float32)
+            vec = np.fromstring(rest, dtype=np.float32, sep=" ")
+            if vec.size == 0:
+                continue
             if dim is None:
                 dim = vec.shape[0]
             if vec.shape[0] != dim:
@@ -69,6 +88,7 @@ def build_embeddings(glove_path: str, lexicon: Lexicon, index_dir: str) -> Tuple
             norm = float(np.linalg.norm(vec))
             if norm == 0.0:
                 continue
+            seen.add(word)
             words.append(word)
             vectors.append(vec / norm)
 
@@ -162,7 +182,7 @@ class SemanticExpander:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build / test GloVe-based semantic query expansion")
     project_root = Path(__file__).resolve().parent.parent
-    parser.add_argument("--glove", help="path to glove.6B.*d.txt (builds the embeddings)")
+    parser.add_argument("--glove", help="path to a GloVe .txt file (builds the embeddings)")
     parser.add_argument("--index-dir", default=str(project_root / "index"))
     args = parser.parse_args()
 
@@ -173,9 +193,9 @@ if __name__ == "__main__":
         size_mb = (Path(args.index_dir) / EMBEDDINGS_FILE).stat().st_size / (1024 * 1024)
         print(f"Kept {kept:,} of {len(lex):,} lexicon words with vectors in {secs:.1f}s ({size_mb:.1f} MB)")
     elif not SemanticExpander.available(args.index_dir):
-        default = project_root / DEFAULT_GLOVE
-        if not default.exists():
-            raise SystemExit(f"No embeddings yet. Run: python src/semantic.py --glove {DEFAULT_GLOVE}")
+        default = find_glove_file(project_root / GLOVE_DIR)
+        if default is None:
+            raise SystemExit(f"No embeddings yet. Put a GloVe .txt file in {GLOVE_DIR} or run: python src/semantic.py --glove <path>")
         kept, secs = build_embeddings(str(default), lex, args.index_dir)
         print(f"Built embeddings from {default}: {kept:,} words in {secs:.1f}s")
 
