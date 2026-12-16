@@ -2,7 +2,7 @@
 
 A search engine over **75,000 arXiv Computer Science papers**, built from scratch with custom data structures (document index, lexicon, forward index, inverted index and barrels) and **no database**. It ranks with BM25F plus phrase-proximity and metadata signals, can expand queries semantically with GloVe word vectors, suggests completions from a Trie in well under a millisecond, and lets users add new papers that are searchable immediately. It is the semester project for **CS-250: Data Structures and Algorithms** at NUST (SEECS).
 
-**Live demo:** (link coming soon)
+**Live demo:** https://search-engine-on-arxiv-cs.onrender.com *(1,000-paper demo subset on Render free tier; full 75,000-paper index runs locally)*
 
 ## Features
 
@@ -57,7 +57,7 @@ cd frontend; npm install; npm run dev  # then open http://localhost:5173
 
 `build_all.py` runs the five builders in order (doc index, lexicon, forward index, inverted index, barrels), checks the barrels against the inverted index, and prints time and peak RAM per step plus a summary against the 2 GB limit. Other flags: `--index-dir PATH`, `--clean` (delete the index folder first, asks for confirmation unless `--yes`), `--glove PATH`.
 
-**Optional semantic search:** download `glove.2024.wikigiga.100d.zip` (or `glove.6B.zip`) from [Stanford NLP](https://nlp.stanford.edu/projects/glove/), extract the 100d `.txt` file into `data/glove/`, then rebuild (`python scripts/build_all.py`). The embeddings step auto-detects any `.txt` file in `data/glove/` and runs automatically when `src/semantic.py` exists.
+**Semantic search out of the box:** pre-filtered 100d GloVe vectors for the arXiv CS vocabulary are bundled in `data/embeddings/` (~25 MB), so `python scripts/build_all.py` (both sample and `--full`) automatically enables semantic search with no extra download. To rebuild from a fresh GloVe file instead, download `glove.2024.wikigiga.100d.zip` (or `glove.6B.zip`) from [Stanford NLP](https://nlp.stanford.edu/projects/glove/), extract the 100d `.txt` file into `data/glove/`, and re-run `build_all.py`.
 
 The API reads the `INDEX_DIR` environment variable (default `<project>/index`) and must run with a **single worker** (the indexes are shared in memory). If `frontend/dist` exists (`npm run build`), the API also serves it at `/`.
 
@@ -115,7 +115,8 @@ Measured by `scripts/benchmark.py` over the full **75,000-paper** index (`204,16
 │   ├── arxiv_cs_sample.jsonl      # 1,000-paper sample for quick testing (~1.9 MB)
 │   ├── arxiv_cs_subset.jsonl.gz   # Compressed full 75,000-paper CS subset tracked in Git (~46 MB)
 │   ├── arxiv_cs_subset.jsonl      # Uncompressed full subset (~138 MB, gitignored)
-│   └── glove/                     # Optional: 100d GloVe .txt file for semantic search (not tracked)
+│   ├── embeddings/                # Pre-filtered 100d GloVe vectors for the arXiv CS vocabulary (~25 MB, tracked)
+│   └── glove/                     # Optional: raw 100d GloVe .txt file if rebuilding from scratch (not tracked)
 ├── docs/
 │   ├── proposal.md                # Submitted project proposal
 │   ├── requirements.md            # Course project specification & grading criteria

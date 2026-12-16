@@ -49,6 +49,7 @@ SAMPLE_CANDIDATES = (DATA_DIR / "arxiv_cs_sample.jsonl", DATA_DIR / "sample_1000
 FULL_JSONL = DATA_DIR / "arxiv_cs_subset.jsonl"
 FULL_GZ = DATA_DIR / "arxiv_cs_subset.jsonl.gz"
 GLOVE_DIR = DATA_DIR / "glove"
+PREBUILT_EMBEDDINGS_DIR = DATA_DIR / "embeddings"
 PREFERRED_GLOVE_FILES = (
     "wiki_giga_2024_100_MFT20_vectors_seed_2024_alpha_0.75_eta_0.05.050_combined.txt",
     "glove.6B.100d.txt",
@@ -240,20 +241,35 @@ def build_barrels(index_dir: Path) -> str:
         barrels.close()
 
 
-def build_embeddings_step(index_dir: Path, glove_path: Path) -> str:
-    # src/semantic.py: build_embeddings(glove_path: str, lexicon: Lexicon, index_dir: str) -> (words_kept, seconds)
-    # It needs a LOADED lexicon.
-    module = importlib.import_module("src.semantic")
-    build_embeddings = getattr(module, "build_embeddings", None)
-    if build_embeddings is None:
-        raise RuntimeError("src/semantic.py has no build_embeddings function")
+def has_prebuilt_embeddings() -> bool:
+    return (PREBUILT_EMBEDDINGS_DIR / "embeddings.npy").is_file() and (
+        PREBUILT_EMBEDDINGS_DIR / "embedding_vocab.json"
+    ).is_file()
 
+
+def build_embeddings_step(index_dir: Path, glove_path: Optional[Path]) -> str:
+    # src/semantic.py: build_embeddings(glove_path, lexicon, index_dir) or
+    # build_embeddings_from_prebuilt(prebuilt_dir, lexicon, index_dir). Both need a LOADED lexicon.
+    module = importlib.import_module("src.semantic")
     lex = Lexicon(index_dir=str(index_dir))
     lex.load()
-    words_kept, seconds = build_embeddings(str(glove_path), lex, str(index_dir))
+
+    if glove_path is not None and glove_path.is_file():
+        build_embeddings = getattr(module, "build_embeddings", None)
+        if build_embeddings is None:
+            raise RuntimeError("src/semantic.py has no build_embeddings function")
+        words_kept, seconds = build_embeddings(str(glove_path), lex, str(index_dir))
+        source = glove_path.name
+    else:
+        build_from_prebuilt = getattr(module, "build_embeddings_from_prebuilt", None)
+        if build_from_prebuilt is None:
+            raise RuntimeError("src/semantic.py has no build_embeddings_from_prebuilt function")
+        words_kept, seconds = build_from_prebuilt(str(PREBUILT_EMBEDDINGS_DIR), lex, str(index_dir))
+        source = "data/embeddings"
+
     emb = index_dir / "embeddings.npy"
     size = f", {file_mb(emb):.1f} MB" if emb.exists() else ""
-    return f"{words_kept:,} words kept of {len(lex):,} in {seconds:.2f}s{size}"
+    return f"{words_kept:,} words kept of {len(lex):,} in {seconds:.2f}s{size} ({source})"
 
 
 # --------------------------------------------------------------------------- #
@@ -414,10 +430,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         skip_step(results, memory, "semantic embeddings", "an earlier step failed")
     elif not SEMANTIC_MODULE.exists():
         skip_step(results, memory, "semantic embeddings", "src/semantic.py does not exist yet")
-    elif glove_path is None or not glove_path.is_file():
-        skip_step(results, memory, "semantic embeddings", f"No GloVe .txt file found in {GLOVE_DIR}")
-    else:
+    elif glove_path is not None and glove_path.is_file():
         ok = run_step(results, memory, "semantic embeddings", lambda: build_embeddings_step(index_dir, glove_path))
+    elif not glove_given and has_prebuilt_embeddings():
+        ok = run_step(results, memory, "semantic embeddings", lambda: build_embeddings_step(index_dir, None))
+    else:
+        skip_step(results, memory, "semantic embeddings", f"No GloVe .txt file in {GLOVE_DIR} and no {PREBUILT_EMBEDDINGS_DIR}")
     if results[-1].status == "skipped" and (index_dir / "embeddings.npy").exists():
         print(f"\nWARNING: {index_dir / 'embeddings.npy'} is left over from an earlier build and does not match "
               "the lexicon just built. Delete it or rebuild with --clean.")

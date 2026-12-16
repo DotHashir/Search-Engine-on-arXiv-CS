@@ -102,6 +102,35 @@ def build_embeddings(glove_path: str, lexicon: Lexicon, index_dir: str) -> Tuple
     return len(words), time.perf_counter() - t0
 
 
+def build_embeddings_from_prebuilt(prebuilt_dir: str, lexicon: Lexicon, index_dir: str) -> Tuple[int, float]:
+    """
+    Filters a pre-filtered GloVe bundle (embeddings.npy + embedding_vocab.json) down to words
+    present in the given lexicon and writes them to index_dir. Lets deployments and fresh clones
+    enable semantic search without downloading the full ~1.6 GB GloVe text file.
+    """
+    t0 = time.perf_counter()
+    src = Path(prebuilt_dir)
+    src_matrix = np.load(src / EMBEDDINGS_FILE)
+    with open(src / VOCAB_FILE, "r", encoding="utf-8") as f:
+        src_words: List[str] = json.load(f)
+
+    keep_rows: List[int] = []
+    keep_words: List[str] = []
+    for i, word in enumerate(src_words):
+        if lexicon.get_word_id(word) is not None:
+            keep_rows.append(i)
+            keep_words.append(word)
+
+    if not keep_rows:
+        raise ValueError(f"No lexicon words found in prebuilt embeddings at {src}")
+
+    out = Path(index_dir)
+    np.save(out / EMBEDDINGS_FILE, src_matrix[keep_rows].astype(np.float16))
+    with open(out / VOCAB_FILE, "w", encoding="utf-8") as f:
+        json.dump(keep_words, f)
+    return len(keep_words), time.perf_counter() - t0
+
+
 class SemanticExpander:
     """Finds conceptually similar lexicon words for query words (cosine similarity over GloVe)."""
 

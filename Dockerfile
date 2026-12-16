@@ -23,10 +23,11 @@ COPY api/ ./api/
 COPY src/ ./src/
 COPY scripts/build_all.py ./scripts/build_all.py
 COPY data/arxiv_cs_sample.jsonl ./data/arxiv_cs_sample.jsonl
+COPY data/embeddings/ ./data/embeddings/
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 
-# Build the 1,000-paper demo index into /app/index at image build time
-RUN python scripts/build_all.py
+# Build the 1,000-paper demo index + filtered GloVe embeddings into /app/index, then drop the raw bundle
+RUN python scripts/build_all.py && rm -rf /app/data/embeddings
 
 EXPOSE 8000
 
