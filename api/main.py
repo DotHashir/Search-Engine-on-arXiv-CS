@@ -56,7 +56,7 @@ from src.doc_index import DocumentIndex
 from src.forward_index import ForwardIndex
 from src.ingest import DocumentIngestor
 from src.lexicon import Lexicon
-from src.search import SearchEngine
+from src.search import SearchEngine, _ARXIV_ID_RE, _clean_authors
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024          # 20 MB
 JSON_EXTENSIONS = (".json", ".jsonl")
@@ -68,8 +68,8 @@ CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 REQUIRED_INDEX_FILES = ("doc_index.bin", "doc_info.jsonl", "arxiv_id_map.json", "lexicon.jsonl",
                         "forward_index.bin", "forward_offsets.bin", "barrels/barrels_meta.json")
 BUILD_HINT = ("Build it first, from the project root:\n"
-              "    python src/doc_index.py\n    python src/lexicon.py\n    python src/forward_index.py\n"
-              "    python src/inverted_index.py\n    python src/barrels.py")
+              "    python scripts/build_all.py          # 1,000-paper sample\n"
+              "    python scripts/build_all.py --full   # all 75,000 papers")
 
 
 def resolve_index_dir() -> Path:
@@ -171,6 +171,7 @@ async def lifespan(app: FastAPI):
     finally:
         ingestor.close()            # finishes queued jobs and runs the final merge check
         app.state.uploads.cleanup()
+        engine.close()
         doc_index.close()
         barrels.close()
 
@@ -284,11 +285,11 @@ def get_document(doc_id: int) -> Dict[str, Any]:
         "doc_id": doc_id,
         "arxiv_id": arxiv_id,
         "title": info.get("title", ""),
-        "authors": info.get("authors", ""),
+        "authors": _clean_authors(info.get("authors", "")),
         "abstract": info.get("abstract", ""),
         "categories": info.get("categories", "").split(),
         "year": _year(meta.get("created_ts") or meta.get("updated_ts") or 0),
-        "url": None if (not arxiv_id or arxiv_id.startswith("local-")) else f"https://arxiv.org/abs/{arxiv_id}",
+        "url": f"https://arxiv.org/abs/{arxiv_id}" if _ARXIV_ID_RE.match(arxiv_id) else None,
         "doi": info.get("doi"),
         "journal_ref": info.get("journal-ref"),
     }

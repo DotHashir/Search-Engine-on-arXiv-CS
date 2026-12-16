@@ -176,9 +176,21 @@ class SearchEngine:
         self._info_fd: Optional[int] = None
 
         self._lock = threading.RLock()
-        self._cache: "OrderedDict[tuple, Tuple[np.ndarray, np.ndarray, List[str]]]" = OrderedDict()
+        self._cache: "OrderedDict[tuple, Tuple[np.ndarray, np.ndarray]]" = OrderedDict()
         self._num_loaded = 0
         self._load_doc_arrays()
+
+    def close(self) -> None:
+        """Close read-only file descriptors owned by this SearchEngine."""
+        with self._lock:
+            for attr in ("_bin_fd", "_info_fd"):
+                fd = getattr(self, attr)
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    setattr(self, attr, None)
 
     # --------------------------- per-document arrays --------------------------- #
     def _load_doc_arrays(self) -> None:
@@ -345,9 +357,12 @@ class SearchEngine:
         # (display info, ranking record) for one doc: 2 positioned reads (os.pread when available)
         bin_path, info_path = self.index_dir / "doc_index.bin", self.index_dir / "doc_info.jsonl"
         if hasattr(os, "pread"):
-            if self._bin_fd is None:
-                self._bin_fd = os.open(bin_path, os.O_RDONLY)
-                self._info_fd = os.open(info_path, os.O_RDONLY)
+            if self._bin_fd is None or self._info_fd is None:
+                with self._lock:
+                    if self._bin_fd is None:
+                        self._bin_fd = os.open(bin_path, os.O_RDONLY)
+                    if self._info_fd is None:
+                        self._info_fd = os.open(info_path, os.O_RDONLY)
             raw = os.pread(self._bin_fd, RECORD_SIZE, doc_id * RECORD_SIZE)
             rec = np.frombuffer(raw, dtype=DOC_RECORD_DTYPE)[0]
             info_raw = os.pread(self._info_fd, int(rec["info_length"]), int(rec["info_offset"]))
